@@ -1,10 +1,12 @@
 // TOKYO SCAN OPS — 新宿 : ゲーム本体
 import * as THREE from 'three';
 import { createCollision, createCityMeshes, uniforms } from './city.js';
+import { createBullets } from './bullets.js';
+import { createQuadtree } from './quadtree.js';
 import { createAlien } from './aliens.js';
 import { STORY, ENDLESS_STORY } from './story.js';
 import { createArm, MUZZLE } from './arm.js';
-import { FINAL_WAVE, PARTS, SKILLS, newLevels, cost, playerStats, enemyStats, realism, TYPES, roster } from './progress.js';
+import { FINAL_WAVE, EFFECTS, SKILLS, newLevels, wavePoints, unlocked, canBuy, statLevel, playerStats, enemyStats, realism, TYPES, roster } from './progress.js';
 import { initAudio, sfxShot, sfxEnemyShot, sfxHurt, sfxHit, sfxScan, sfxReload, sfxEmpty, sfxCry, sfxBlast, sfxRadio } from './audio.js';
 
 // ---------------------------------------------------------------
@@ -94,25 +96,13 @@ function reachable(x, z) {
 }
 
 // ---------------------------------------------------------------
-// 弾道(トレーサー)と火花。決まった数の枠を使い回す
+// 弾と火花。決まった数の枠を使い回す
 // ---------------------------------------------------------------
-const TRACERS = 48;
-const trPos = new Float32Array(TRACERS * 6), trCol = new Float32Array(TRACERS * 6);
-const trLife = new Float32Array(TRACERS), trRGB = new Float32Array(TRACERS * 3);
-let trNext = 0;
-const trGeo = new THREE.BufferGeometry();
-trGeo.setAttribute('position', new THREE.BufferAttribute(trPos, 3).setUsage(THREE.DynamicDrawUsage));
-trGeo.setAttribute('color', new THREE.BufferAttribute(trCol, 3).setUsage(THREE.DynamicDrawUsage));
-const tracers = new THREE.LineSegments(trGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
-tracers.frustumCulled = false;
-scene.add(tracers);
-
-function addTracer(a, b, r, g, bl) {
-  const i = trNext; trNext = (trNext + 1) % TRACERS;
-  trPos[i * 6] = a.x; trPos[i * 6 + 1] = a.y; trPos[i * 6 + 2] = a.z;
-  trPos[i * 6 + 3] = b.x; trPos[i * 6 + 4] = b.y; trPos[i * 6 + 5] = b.z;
-  trLife[i] = 1; trRGB[i * 3] = r; trRGB[i * 3 + 1] = g; trRGB[i * 3 + 2] = bl;
-}
+const bullets = createBullets(scene);
+const tree = createQuadtree(city.box); // 敵の位置。弾の近くにいる敵だけを取り出す
+const near = [];
+const REACH = Math.max(...Object.values(TYPES).flatMap((t) => t.hits.map((h) => Math.hypot(h[0], h[2]) + h[3]))); // 敵の中心から当たり球の端まで
+const MY_SHOT = { mine: true, speed: 240, size: 0.13, trail: 7, color: [0.1, 0.95, 0.85] };
 
 const SPARKS = 200;
 const spPos = new Float32Array(SPARKS * 3), spCol = new Float32Array(SPARKS * 3);
@@ -140,15 +130,6 @@ function impact(p, hot) {
 let sparkHot = false;
 
 function updateFx(dt) {
-  for (let i = 0; i < TRACERS; i++) {
-    if (trLife[i] <= 0) continue;
-    trLife[i] = Math.max(0, trLife[i] - dt * 9);
-    const l = trLife[i];
-    trCol[i * 6] = trRGB[i * 3] * l * 0.3; trCol[i * 6 + 1] = trRGB[i * 3 + 1] * l * 0.3; trCol[i * 6 + 2] = trRGB[i * 3 + 2] * l * 0.3;
-    trCol[i * 6 + 3] = trRGB[i * 3] * l; trCol[i * 6 + 4] = trRGB[i * 3 + 1] * l; trCol[i * 6 + 5] = trRGB[i * 3 + 2] * l;
-  }
-  trGeo.attributes.position.needsUpdate = true;
-  trGeo.attributes.color.needsUpdate = true;
   for (let i = 0; i < SPARKS; i++) {
     if (spLife[i] <= 0) { spCol[i * 3] = spCol[i * 3 + 1] = spCol[i * 3 + 2] = 0; continue; }
     spLife[i] -= dt;
@@ -174,7 +155,7 @@ for (let i = 0; i < MAX_ENEMIES; i++) {
 // ---------------------------------------------------------------
 // ゲーム状態
 // ---------------------------------------------------------------
-const player = { x: 0, y: 0, z: 0, vy: 0, yaw: 0, pitch: 0, hp: 100, ammo: 30, reloadT: 0, fireT: 0, recoil: 0, recoilPitch: 0 };
+const player = { vx: 0, vz: 0, x: 0, y: 0, z: 0, vy: 0, yaw: 0, pitch: 0, hp: 100, ammo: 30, reloadT: 0, fireT: 0, recoil: 0, recoilPitch: 0 };
 const game = { state: 'title', wave: 0, score: 0, waveT: 0, scanCd: 0, scanR: -1, scanPrev: -1, scanX: 0, scanZ: 0, dmgT: 0, dmgX: 0, dmgZ: 0, hitT: 0, msgT: 0, intro: 0, shooting: false, overT: 0, storyT: 0, endless: false, points: 0 };
 const keys = {};
 let levels = newLevels(), st = playerStats(levels); // スキルの段階と、それを反映した今の性能
@@ -191,6 +172,7 @@ function resetGame() {
   game.wave = 0; game.score = 0; game.scanCd = 0; game.scanR = -1; game.dmgT = 0; game.hitT = 0;
   game.waveT = 1; // 起動演出が終わってから(updateEnemies が動き出してから)1秒後に第1波
   for (const e of enemies) { e.active = false; e.dying = 0; e.group.visible = false; }
+  bullets.clear(); clearNumbers();
   story.length = 0; game.storyT = 0; seen.clear(); boss = null;
   uniforms.uScanA.value = 0;
 }
@@ -337,25 +319,31 @@ $('cleartitle').addEventListener('click', guarded(toTitle));
 // ---------------------------------------------------------------
 // スキルパネル(E)。開いている間はゲームが止まる
 // ---------------------------------------------------------------
-const skillEls = {};
-for (const part in PARTS) {
-  const box = document.createElement('section');
-  box.dataset.part = part;
-  box.innerHTML = `<h3>${PARTS[part]}</h3>`;
-  for (const k of SKILLS.filter((v) => v.part === part)) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.innerHTML = `<span class="nm">${k.name}</span><span class="fx"></span><span class="pips">${'<i></i>'.repeat(k.max)}</span><span class="cost"></span>`;
-    b.addEventListener('click', () => upgrade(k));
-    skillEls[k.id] = b;
-    box.append(b);
-  }
-  $(part === 'head' || part === 'arm' ? 'skl' : 'skr').append(box);
+const NODE = { w: 158, h: 78, x: 236, dx: 186, dy: 98 }; // 節の大きさと並べる間隔(px)
+const ROOT = { cool1: [112, 62], damage1: [47, 238], armor1: [125, 160], speed1: [128, 330] }; // 枝が生える体の位置
+const skillEls = {}, edgeEls = {};
+for (const k of SKILLS) {
+  const x = NODE.x + k.col * NODE.dx, y = k.row * NODE.dy;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.dataset.part = k.part;
+  b.style.cssText = `left:${x}px;top:${y}px;width:${NODE.w}px;height:${NODE.h}px`;
+  b.innerHTML = `<span class="nm">${k.name}</span><span class="fx"></span><span class="pips">${'<i></i>'.repeat(k.max)}</span><span class="cost"></span>`;
+  b.addEventListener('click', () => upgrade(k));
+  skillEls[k.id] = b;
+  $('tree').append(b);
+  // 手前の節(または体)からの枝
+  const p = SKILLS.find((v) => v.id === k.need);
+  const [ax, ay] = p ? [NODE.x + p.col * NODE.dx + NODE.w, p.row * NODE.dy + NODE.h / 2] : ROOT[k.id];
+  const by = y + NODE.h / 2, mx = p ? (ax + x) / 2 : x - 22;
+  const e = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  e.setAttribute('d', `M${ax} ${ay}${p ? '' : `L${mx - 14} ${by}`}H${mx}V${by}H${x}`);
+  edgeEls[k.id] = e;
+  $('edges').append(e);
 }
 function upgrade(k) {
-  const lv = levels[k.id];
-  if (lv >= k.max || game.points < cost(lv)) return;
-  game.points -= cost(lv);
+  if (!canBuy(k, levels, game.points)) return;
+  game.points -= k.cost;
   levels[k.id]++;
   const before = st.maxHp;
   st = playerStats(levels);
@@ -365,14 +353,19 @@ function upgrade(k) {
 }
 function drawSkills() {
   $('skpoints').textContent = game.points;
+  $('sknext').textContent = wavePoints(Math.max(1, game.wave));
   for (const k of SKILLS) {
-    const lv = levels[k.id], b = skillEls[k.id], full = lv >= k.max;
-    b.querySelector('.fx').textContent = full ? k.fx(lv) : `${k.fx(lv)} → ${k.fx(lv + 1)}`;
-    b.querySelector('.cost').textContent = full ? '最大' : `${cost(lv)} pt`;
+    const lv = levels[k.id], b = skillEls[k.id], full = lv >= k.max, open = unlocked(k, levels), now = statLevel(k.stat, levels), fx = EFFECTS[k.stat].fx;
+    b.querySelector('.fx').textContent = full ? fx(now) : `${fx(now)} → ${fx(now + 1)}`;
+    b.querySelector('.cost').textContent = full ? '最大' : open ? `${k.cost} pt` : `未開放 ${k.cost} pt`;
     b.querySelectorAll('.pips i').forEach((p, i) => p.classList.toggle('on', i < lv));
     b.classList.toggle('full', full);
+    b.classList.toggle('locked', !open);
+    b.classList.toggle('buy', canBuy(k, levels, game.points));
+    edgeEls[k.id].classList.toggle('on', lv > 0);
+    edgeEls[k.id].classList.toggle('open', open);
     // disabled にするとフォーカスが外れるので aria で示す
-    b.setAttribute('aria-disabled', full || game.points < cost(lv));
+    b.setAttribute('aria-disabled', !canBuy(k, levels, game.points));
   }
   for (const g of document.querySelectorAll('#droid [data-part]'))
     g.classList.toggle('on', SKILLS.some((k) => k.part === g.dataset.part && levels[k.id] > 0));
@@ -421,6 +414,7 @@ function raySphere(o, d, cx, cy, cz, r) {
   const ox = o.x - cx, oy = o.y - cy, oz = o.z - cz;
   const b = ox * d.x + oy * d.y + oz * d.z;
   const c = ox * ox + oy * oy + oz * oz - r * r;
+  if (c < 0) return 0; // 球の中から撃った
   const h = b * b - c;
   if (h < 0) return Infinity;
   const t = -b - Math.sqrt(h);
@@ -446,32 +440,112 @@ function shoot() {
   _d.x += (Math.random() - 0.5) * spread; _d.y += (Math.random() - 0.5) * spread; _d.z += (Math.random() - 0.5) * spread;
   _d.normalize();
 
-  // 建物(2D線分×ポリゴン+高さ)、地面、敵のうち一番近いもの
-  let tHit = city.segBlock(_o.x, _o.y, _o.z, _o.x + _d.x * RANGE, _o.y + _d.y * RANGE, _o.z + _d.z * RANGE) * RANGE;
-  if (_d.y < 0) tHit = Math.min(tHit, -_o.y / _d.y);
-  let target = null, head = false;
-  for (const e of enemies) {
-    if (!e.active) continue;
-    const sin = Math.sin(e.rot), cos = Math.cos(e.rot);
-    for (const [hx, hy, hz, hr, weak] of e.t.hits) {
-      const t = raySphere(_o, _d, e.x + hx * cos + hz * sin, e.y + hy, e.z - hx * sin + hz * cos, hr);
-      if (t < tHit) { tHit = t; target = e; head = !!weak; }
-    }
-  }
-
   camera.localToWorld(_m.copy(MUZZLE));
-  const len = Math.min(tHit, RANGE);
-  _p.copy(_o).addScaledVector(_d, len);
-  addTracer(_m, _p, 0.4, 1, 1);
-  if (tHit <= RANGE) impact(_p, !!target);
+  const b = bullets.fire(_o, _d, MY_SHOT, _m);
+  b.dmg = st.damage;
+  b.max = flightRange(_o, _d, RANGE);
+}
 
-  if (target) {
-    game.hitT = 0.15;
-    hurtEnemy(target, head ? st.damage * 2.2 : st.damage, head);
+// 壁か地面に当たるまでの距離。街は動かないので撃った瞬間に1回だけ調べればよい
+function flightRange(o, d, range) {
+  let t = city.segBlock(o.x, o.y, o.z, o.x + d.x * range, o.y + d.y * range, o.z + d.z * range) * range;
+  if (d.y < 0) t = Math.min(t, -o.y / d.y);
+  return t;
+}
+
+function enemyShoot(e, dist, dmg, aim) {
+  const s = e.t.shot;
+  _m.set(e.x, e.y + e.t.eye, e.z);
+  // 狙いは今いる場所から、動く先までのどこか。遠いほどばらける
+  const lead = Math.random() * dist / s.speed, err = (0.15 + dist * 0.022) / aim;
+  _d.set(
+    player.x + player.vx * lead + (Math.random() - 0.5) * 2 * err - _m.x,
+    player.y + 1.2 + (Math.random() - 0.5) * err - _m.y,
+    player.z + player.vz * lead + (Math.random() - 0.5) * 2 * err - _m.z,
+  ).normalize();
+  const b = bullets.fire(_m, _d, s);
+  b.mine = false; b.trail = s.size * 5; b.dmg = dmg; b.from = e;
+  b.max = flightRange(_m, _d, 220);
+}
+
+function updateBullets(dt) {
+  tree.clear();
+  for (const e of enemies) if (e.active) tree.insert(e);
+  for (const b of bullets.list) {
+    if (!b.on) continue;
+    const step = Math.min(b.speed * dt, b.max - b.dist);
+    if (b.mine) {
+      const ex = b.x + b.dx * step, ez = b.z + b.dz * step;
+      tree.query(Math.min(b.x, ex) - REACH, Math.min(b.z, ez) - REACH, Math.max(b.x, ex) + REACH, Math.max(b.z, ez) + REACH, near);
+      _d.set(b.dx, b.dy, b.dz);
+      let tHit = step, target = null, weak = false;
+      for (const e of near) {
+        if (!e.active) continue; // 同じフレームで先に倒れた
+        const sin = Math.sin(e.rot), cos = Math.cos(e.rot);
+        for (const [hx, hy, hz, hr, w] of e.t.hits) {
+          const t = raySphere(b, _d, e.x + hx * cos + hz * sin, e.y + hy, e.z - hx * sin + hz * cos, hr);
+          if (t <= tHit) { tHit = t; target = e; weak = !!w; }
+        }
+      }
+      if (target) {
+        b.on = false;
+        _p.set(b.x, b.y, b.z).addScaledVector(_d, tHit);
+        impact(_p, true);
+        game.hitT = 0.15;
+        hurtEnemy(target, weak ? b.dmg * 2.2 : b.dmg, weak, _p);
+        continue;
+      }
+    } else {
+      // プレイヤー(縦長の円柱)に一番近づく点で判定
+      const h2 = b.dx * b.dx + b.dz * b.dz || 1e-6;
+      const t = Math.max(0, Math.min(step, ((player.x - b.x) * b.dx + (player.z - b.z) * b.dz) / h2));
+      const y = b.y + b.dy * t, r = RADIUS + b.size * 0.3;
+      if (Math.hypot(b.x + b.dx * t - player.x, b.z + b.dz * t - player.z) < r && y > player.y && y < player.y + 1.85) {
+        b.on = false;
+        damagePlayer(b.dmg, b.from);
+        if (game.state !== 'playing') return;
+        continue;
+      }
+    }
+    b.x += b.dx * step; b.y += b.dy * step; b.z += b.dz * step; b.dist += step;
+    if (b.dist >= b.max - 1e-6) {
+      b.on = false;
+      if (b.max < 220) impact(_p.set(b.x, b.y, b.z), false);
+    }
   }
 }
 
-function hurtEnemy(e, dmg, weak) {
+// ---------------------------------------------------------------
+// ダメージの数字。当たった場所から浮き上がって消える
+// ---------------------------------------------------------------
+const numbers = Array.from({ length: 40 }, () => {
+  const el = document.createElement('b');
+  $('dmgnums').append(el);
+  return { el, t: 0, x: 0, y: 0, z: 0, sx: 0 };
+});
+let numNext = 0;
+const _n = new THREE.Vector3();
+function showNumber(p, dmg, weak) {
+  const n = numbers[numNext]; numNext = (numNext + 1) % numbers.length;
+  n.t = 0.8; n.x = p.x; n.y = p.y; n.z = p.z; n.sx = (Math.random() - 0.5) * 46;
+  n.el.textContent = Math.round(dmg);
+  n.el.className = weak ? 'weak' : '';
+}
+function updateNumbers(dt) {
+  for (const n of numbers) {
+    if (n.t <= 0) continue;
+    n.t -= dt;
+    _n.set(n.x, n.y, n.z).project(camera);
+    if (n.t <= 0 || _n.z > 1) { n.el.style.opacity = 0; continue; }
+    const k = 1 - n.t / 0.8;
+    n.el.style.opacity = Math.min(1, n.t * 4);
+    n.el.style.transform = `translate(${(_n.x + 1) / 2 * innerWidth + n.sx}px,${(1 - _n.y) / 2 * innerHeight - 14 - k * 46}px) translate(-50%,-50%) scale(${1 + Math.max(0, 0.15 - k) * 4})`;
+  }
+}
+function clearNumbers() { for (const n of numbers) { n.t = 0; n.el.style.opacity = 0; } }
+
+function hurtEnemy(e, dmg, weak, at) {
+  showNumber(at ?? _n.set(e.x, e.y + e.t.hits[0][1], e.z), dmg, weak);
   e.hp -= dmg;
   e.flashT = 0.07;
   if (e.hp > 0) { sfxHit(false); return; }
@@ -519,13 +593,14 @@ function updatePlayer(dt) {
   const s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
   const sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
   let mx = -sin * f + cos * s, mz = -cos * f - sin * s;
-  const ml = Math.hypot(mx, mz);
+  const ml = Math.hypot(mx, mz), px = player.x, pz = player.z;
   if (ml > 0) {
     const sp = (keys.ShiftLeft || keys.ShiftRight ? DASH : WALK) * st.speed * dt / ml;
     tmp.x = player.x + mx * sp; tmp.z = player.z + mz * sp;
     city.collide(tmp, RADIUS);
     player.x = tmp.x; player.z = tmp.z;
   }
+  player.vx = dt > 0 ? (player.x - px) / dt : 0; player.vz = dt > 0 ? (player.z - pz) / dt : 0; // 敵の先読み用
   // ジャンプと重力(地面は y=0 だけ。屋上には乗らない)
   if (keys.Space && player.y <= 0) player.vy = JUMP;
   player.vy -= GRAVITY * dt;
@@ -618,17 +693,12 @@ function updateEnemies(dt) {
         sfxCry(0.7, dist);
         damagePlayer(dmg * e.t.damage, e);
       }
-    } else if (e.fireT <= 0) { // 視線が通るときだけ撃つ。命中率は距離で落ちる
+    } else if (e.fireT <= 0) { // 視線が通るときだけ撃つ
       e.fireT = fireInterval * e.t.interval * (0.7 + Math.random() * 0.6);
       if (dist < 180 && lineOfSight(e)) {
         e.flashT = 0.06;
         sfxEnemyShot(dist);
-        const hitP = Math.min(0.85, Math.max(0.06, Math.min(0.85, 0.9 - dist / 150)) * aim);
-        const hit = Math.random() < hitP;
-        _m.set(e.x, e.y + e.t.eye, e.z);
-        _p.set(player.x + (hit ? 0 : (Math.random() - 0.5) * 4), player.y + EYE - 0.3 + (hit ? 0 : Math.random() * 2), player.z + (hit ? 0 : (Math.random() - 0.5) * 4));
-        addTracer(_m, _p, 0.75, 0.2, 1);
-        if (hit) damagePlayer(dmg * e.t.damage, e);
+        enemyShoot(e, dist, dmg * e.t.damage, aim);
       }
     }
 
@@ -652,9 +722,10 @@ function updateEnemies(dt) {
     if (game.waveT <= 0) { // 制圧した瞬間に1回だけ通る
       if (enemies.some((e) => e.dying > 0 && e.t.boss)) return; // 大型が崩れ落ちるのを見届ける
       if (!game.endless && game.wave >= FINAL_WAVE) { clearGame(); return; }
-      game.waveT = 3; game.points++;
+      const got = wavePoints(game.wave);
+      game.waveT = 3; game.points += got;
       player.hp = Math.min(st.maxHp, player.hp + st.maxHp * WAVE_HEAL);
-      showMsg(`第${game.wave}波 制圧　スキルポイント +1 [E]`);
+      showMsg(`第${game.wave}波 制圧　スキルポイント +${got} [E]`);
     }
     game.waveT -= dt;
     if (game.waveT <= 0) startWave();
@@ -746,6 +817,12 @@ function drawMinimap() {
     const r = e.t.boss ? 6 : 3;
     mini.fillRect(toX(e.x) - r, toY(e.z) - r, r * 2, r * 2);
   }
+  // 飛んでいる弾
+  for (const b of bullets.list) {
+    if (!b.on) continue;
+    mini.fillStyle = b.mine ? '#19f2d8' : '#ff3a80';
+    mini.fillRect(toX(b.x) - 1, toY(b.z) - 1, 2, 2);
+  }
   // 自分と向き
   mini.save();
   mini.translate(W / 2, H / 2);
@@ -822,10 +899,13 @@ renderer.setAnimationLoop((now) => {
     uniforms.uIntro.value = game.intro;
     updatePlayer(dt);
     if (game.intro > INTRO) updateEnemies(dt);
+    if (game.state === 'playing') updateBullets(dt);
     updateScan(dt);
     updateFx(dt);
+    updateNumbers(dt);
     updateHud(dt);
   }
+  bullets.draw(renderer.domElement.height);
   uniforms.uReal.value = real;
   renderer.clear();
   renderer.render(scene, camera);
@@ -837,4 +917,4 @@ renderer.setAnimationLoop((now) => {
 
 toTitle();
 // 自動テスト用の入口。vite build --mode test のときだけ残る
-if (import.meta.env.MODE === 'test') window.__g = { game, player, enemies, lv: () => levels, startWave, start, spawnEnemy, killEnemy, hurtEnemy, TYPES, toggleSkills, startScan, setReal: (v) => { real = v; }, getReal: () => real };
+if (import.meta.env.MODE === 'test') window.__g = { game, player, enemies, lv: () => levels, startWave, start, bullets, enemyShoot, spawnEnemy, killEnemy, hurtEnemy, TYPES, toggleSkills, startScan, setReal: (v) => { real = v; }, getReal: () => real };
