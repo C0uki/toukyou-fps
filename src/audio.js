@@ -153,3 +153,25 @@ export function sfxEmpty() {
   if (!ctx) return;
   burst(3000, 6, 0.15, 0.03);
 }
+
+// タナトスの鳴き声。size が大きいほど低く長い
+export function sfxCry(size, dist) {
+  if (!ctx) return;
+  const v = Math.max(0.03, 0.3 - dist / 500), f = 420 / size;
+  tone('sawtooth', f, f * 0.35, v * 0.5, 0.35 * size);
+  tone('sawtooth', f * 1.06, f * 0.3, v * 0.4, 0.4 * size);
+  burst(f * 3, 3, v, 0.3 * size);
+}
+
+export function sfxBlast(dist) {
+  if (!ctx) return;
+  const v = Math.max(0.05, 0.8 - dist / 120);
+  burst(260, 0.4, v, 0.6, 'lowpass');
+  tone('sine', 90, 28, v * 0.7, 0.5);
+}
+
+export function sfxRadio() {
+  if (!ctx) return;
+  burst(2200, 2, 0.08, 0.12);
+  tone('sine', 1100, 1090, 0.05, 0.08, 0.12);
+}
