@@ -7,6 +7,7 @@ import { createAlien } from './aliens.js';
 import { STORY, ENDLESS_STORY } from './story.js';
 import { createArm, MUZZLE } from './arm.js';
 import { FINAL_WAVE, EFFECTS, SKILLS, newLevels, wavePoints, unlocked, canBuy, statLevel, playerStats, enemyStats, realism, TYPES, roster } from './progress.js';
+import { createFlow, steer, takeToken } from './ai.js';
 import { initAudio, sfxShot, sfxEnemyShot, sfxHurt, sfxHit, sfxScan, sfxReload, sfxEmpty, sfxCry, sfxBlast, sfxRadio } from './audio.js';
 
 // ---------------------------------------------------------------
@@ -149,7 +150,7 @@ const enemies = [];
 for (let i = 0; i < MAX_ENEMIES; i++) {
   const view = createAlien();
   scene.add(view.group);
-  enemies.push({ active: false, dying: 0, type: 'walker', t: TYPES.walker, x: 0, y: 0, z: 0, rot: 0, hp: 0, maxHp: 1, speed: 0, fireT: 0, reveal: 0, flashT: 0, stuck: 0, sideT: 0, turnT: 0, side: 1, best: 0, noProg: 0, view, group: view.group, ghost: view.ghost });
+  enemies.push({ active: false, dying: 0, type: 'walker', t: TYPES.walker, x: 0, y: 0, z: 0, rot: 0, hp: 0, maxHp: 1, speed: 0, fireT: 0, reveal: 0, flashT: 0, turnT: 0, side: 1, best: 0, noProg: 0, vx: 0, vz: 0, dir: { x: 0, z: 0 }, thinkT: 0, los: false, token: null, tokenT: 0, seed: Math.random() * 9, view, group: view.group, ghost: view.ghost });
 }
 
 // ---------------------------------------------------------------
@@ -224,7 +225,7 @@ function placeEnemy(e, los) {
     if (city.blocked(x, z, e.t.rad + 0.6) || !reachable(x, z)) continue;
     e.x = x; e.z = z;
     if (los && !lineOfSight(e)) continue;
-    e.stuck = 0; e.sideT = 0; e.best = r; e.noProg = 0;
+    e.vx = e.vz = 0; e.dir.x = e.dir.z = 0; e.thinkT = 0; e.token = null; e.best = Infinity; e.noProg = 0;
     e.group.position.set(x, e.y, z);
     return true;
   }
@@ -634,8 +635,51 @@ function updatePlayer(dt) {
   arm.update(dt, armState);
 }
 
+// 道案内は体の太さで2枚。太い種類の地図は、出ているときだけ更新する
+const flow = createFlow(city.box, city.blocked, 0.6), flowBig = createFlow(city.box, city.blocked, 1.5);
+const flowFor = (e) => (e.t.rad >= 0.9 ? flowBig : flow);
+
+// 進む向きを決める(1体につき毎秒8回ほど)。行きたい向きは種類ごとの数値(progress.js の TYPES)で変わる
+const wants = [], route = { x: 0, z: 0 };
+function think(e, ux, uz, dist, tokens) {
+  const t = e.t;
+  e.los = lineOfSight(e);
+  // 飛びかかる・突っ込む種類は、番が来るまで wait の距離で様子を見る
+  if (t.wait && !e.token && e.los && e.fireT <= 0 && dist < t.wait + 8) takeToken(e, t.melee ? 'melee' : 'rush', t.melee ? tokens.melee : tokens.rush, 6, enemies);
+  const range = t.wait && !e.token ? t.wait : t.stop;
+  route.x = ux; route.z = uz;
+  if (!e.los || e.y + t.eye > 3) flowFor(e).dir(e.x, e.z, route) || flow.dir(e.x, e.z, route); // 目の高い種類は低い建物越しに見えても道を通る
+  const k = e.los ? Math.max(-1, Math.min(1, (dist - range) / 3)) : 1;
+  wants.length = 0;
+  if (k > 0) wants.push(route.x, route.z, k);
+  else if (!t.press) wants.push(-ux, -uz, -k);
+  let sx = 0, sz = 0;
+  if (e.los && dist < range + 12) {
+    if (t.behind) { // プレイヤーの背中側へ回る
+      const c = Math.sin(player.yaw) * uz - Math.cos(player.yaw) * ux;
+      if (Math.abs(c) > 0.2) e.side = c > 0 ? -1 : 1;
+    } else if ((e.turnT -= 0.125) <= 0) { e.turnT = 1 + Math.random() * 2; e.side = -e.side; }
+    sx = -uz * e.side; sz = ux * e.side;
+    wants.push(sx, sz, t.orbit * (e.token && t.wait ? 0 : 1));
+  }
+  if (t.zig && e.los && k > 0) { // 左右に振れながら詰める
+    const w = Math.sin(game.intro * 5 + e.seed) * t.zig;
+    wants.push(-uz * Math.sign(w), ux * Math.sign(w), Math.abs(w));
+  }
+  steer(wants, (x, z) => {
+    let d = city.blocked(e.x + x * 1.2, e.z + z * 1.2, t.rad * 0.8) ? 1 : e.los && city.blocked(e.x + x * 3, e.z + z * 3, t.rad) ? 0.35 : 0;
+    if (!t.press) for (const o of enemies) { // 仲間のいる方を避けて散らばる
+      if (o === e || !o.active) continue;
+      const ox = o.x - e.x, oz = o.z - e.z, l = Math.hypot(ox, oz);
+      if (l < 5 && l > 0.01) d += Math.max(0, (ox * x + oz * z) / l) * (1 - l / 5) * 0.7;
+    }
+    return d;
+  }, e.dir);
+  if (sx * e.dir.x + sz * e.dir.z < -0.3) { e.side = -e.side; e.turnT = 1.5; } // 壁で折り返したら、そのまま逆回り
+}
+
 function updateEnemies(dt) {
-  const { fireInterval, damage: dmg, aim } = enemyStats(Math.max(1, game.wave));
+  const { fireInterval, damage: dmg, aim, tokens } = enemyStats(Math.max(1, game.wave));
   for (const e of enemies) {
     const own = e.view.own;
     if (e.dying > 0) { // 溶けて消える
@@ -651,29 +695,18 @@ function updateEnemies(dt) {
     const dx = player.x - e.x, dz = player.z - e.z;
     const dist = Math.hypot(dx, dz) || 1e-6;
 
-    // プレイヤーへ寄る。撃つ種類は間合いに入ったら横へ回り込み続ける。建物に引っかかったら横へ逃げる
-    const orbit = e.t.shot && dist < e.t.stop + 2;
-    if (dist > e.t.stop || orbit) {
-      let ux = dx / dist, uz = dz / dist;
-      if (orbit) {
-        if ((e.turnT -= dt) <= 0) { e.turnT = 0.8 + Math.random() * 1.8; e.side = -e.side; }
-        const k = Math.max(-0.7, Math.min(0.7, (dist - e.t.stop) * 0.35)), s = Math.sqrt(1 - k * k) * e.side; // 近すぎれば下がる
-        const t = ux; ux = ux * k - uz * s; uz = uz * k + t * s;
-      } else if (e.sideT > 0) { e.sideT -= dt; const t = ux; ux = -uz * e.side; uz = t * e.side; }
-      const step = e.speed * dt;
-      tmp.x = e.x + ux * step; tmp.z = e.z + uz * step;
-      city.collide(tmp, e.t.rad);
-      const moved = Math.hypot(tmp.x - e.x, tmp.z - e.z);
-      e.x = tmp.x; e.z = tmp.z;
-      own.uPhase.value += moved * (3.4 / Math.sqrt(e.t.hits[0][1] + 0.6)); // 歩幅に合わせて脚を動かす
-      if (moved < step * 0.35) e.stuck += dt; else e.stuck = Math.max(0, e.stuck - dt);
-      if (orbit) { if (e.stuck > 0.2) { e.stuck = 0; e.side = -e.side; } }
-      else if (e.stuck > 0.4) { e.stuck = 0; e.sideT = 1 + Math.random() * 2; e.side = Math.random() < 0.5 ? 1 : -1; }
-      // 8秒たっても近づけていなければ、視線の通る別の地点へ出し直す
-      // ponytail: 経路探索の代わりの出し直し。不自然に見えるなら粗いグリッドの BFS にする
-      if (orbit || dist < e.best - 2) { e.best = dist; e.noProg = 0; } else e.noProg += dt;
-      if (e.noProg > 8 && !placeEnemy(e, true)) e.noProg = 0;
-    } else { e.best = dist; e.noProg = 0; }
+    if (e.token && (e.tokenT -= dt) <= 0) e.token = null;
+    if ((e.thinkT -= dt) <= 0) { e.thinkT = 0.1 + Math.random() * 0.05; think(e, dx / dist, dz / dist, dist, tokens); }
+    const turn = Math.min(1, dt * 7);
+    e.vx += (e.dir.x * e.speed - e.vx) * turn; e.vz += (e.dir.z * e.speed - e.vz) * turn;
+    tmp.x = e.x + e.vx * dt; tmp.z = e.z + e.vz * dt;
+    city.collide(tmp, e.t.rad);
+    own.uPhase.value += Math.hypot(tmp.x - e.x, tmp.z - e.z) * (3.4 / Math.sqrt(e.t.hits[0][1] + 0.6)); // 歩幅に合わせて脚を動かす
+    e.x = tmp.x; e.z = tmp.z;
+    // 道のりが12秒縮まらなければ、視線の通る別の地点へ出し直す(道が通じていない場所に入ったとき用)
+    const left = flowFor(e).dist(e.x, e.z) || flow.dist(e.x, e.z) || dist;
+    if ((e.los && dist < 40) || left < e.best - 2) { e.best = left; e.noProg = 0; } else e.noProg += dt;
+    if (e.noProg > 12 && !placeEnemy(e, true)) e.noProg = 0;
     // 敵同士で重ならないように押し合う。押したあとも壁の外へ戻す
     for (const o of enemies) {
       if (o === e || !o.active) continue;
@@ -686,22 +719,26 @@ function updateEnemies(dt) {
     own.uBreath.value += dt * 2.5;
     if (e.t.fly) { e.y = e.t.fly + Math.sin(own.uBreath.value * 0.5) * 0.8; own.uPhase.value += dt * 7; }
     e.group.position.set(e.x, e.y, e.z);
-    e.rot = Math.atan2(dx, dz);
+    // 見えていればプレイヤーを、見えていなければ進む先を向く
+    const face = e.los || Math.hypot(e.vx, e.vz) < 0.3 ? Math.atan2(dx, dz) : Math.atan2(e.vx, e.vz);
+    e.rot += Math.atan2(Math.sin(face - e.rot), Math.cos(face - e.rot)) * Math.min(1, dt * 10);
     e.group.rotation.y = e.rot;
 
     e.fireT -= dt;
     if (e.t.blast) { // 炸裂種: 触れる距離で破裂
       if (dist < 2.6) { killEnemy(e); continue; }
     } else if (e.t.melee) { // 疾走種: 爪
-      if (e.fireT <= 0 && dist < e.t.melee && player.y < 1.2) {
+      if (e.token && e.fireT <= 0 && dist < e.t.melee && player.y < 1.2) {
         e.fireT = fireInterval * e.t.interval;
-        e.flashT = 0.06;
+        e.flashT = 0.06; e.token = null; // 一撃を入れたら離れ、次の番を待つ
         sfxCry(0.7, dist);
         damagePlayer(dmg * e.t.damage, e);
       }
     } else if (e.fireT <= 0) { // 視線が通るときだけ撃つ
-      e.fireT = fireInterval * e.t.interval * (0.7 + Math.random() * 0.6);
-      if (dist < 180 && lineOfSight(e)) {
+      if (dist > 180 || !lineOfSight(e)) e.fireT = 0.3;
+      else if (!e.t.boss && !takeToken(e, 'shot', tokens.shot, 0.6, enemies)) e.fireT = 0.1 + Math.random() * 0.3; // 順番待ち。大型は待たない
+      else {
+        e.fireT = fireInterval * e.t.interval * (0.7 + Math.random() * 0.6);
         e.flashT = 0.06;
         sfxEnemyShot(dist);
         enemyShoot(e, dist, dmg * e.t.damage, aim);
@@ -904,6 +941,8 @@ renderer.setAnimationLoop((now) => {
     real += (realism(game.wave, game.endless) - real) * Math.min(1, dt * 0.8);
     uniforms.uIntro.value = game.intro;
     updatePlayer(dt);
+    flow.step(player.x, player.z, 4000);
+    if (enemies.some((e) => e.active && e.t.rad >= 0.9)) flowBig.step(player.x, player.z, 4000);
     if (game.intro > INTRO) updateEnemies(dt);
     if (game.state === 'playing') updateBullets(dt);
     updateScan(dt);

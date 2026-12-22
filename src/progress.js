@@ -69,6 +69,8 @@ export function enemyStats(w) {
     damage: 9 + n * 0.05,
     fireInterval: Math.max(1.2, 1.5 - n * 0.002),
     aim: Math.min(1.3, 1.1 + n * 0.001),
+    // 同時に攻撃できる数(攻撃トークン)。大型は数に入らない
+    tokens: { shot: Math.min(8, 3 + Math.floor(n / 25)), melee: Math.min(5, 2 + Math.floor(n / 40)), rush: Math.min(5, 2 + Math.floor(n / 40)) },
   };
 }
 
@@ -77,21 +79,22 @@ export const realism = (wave, endless) => (endless ? 1 : Math.min(1, Math.max(0,
 
 // ---------------------------------------------------------------
 // 地球外生命体「タナトス」の種類。hp・speed・damage・interval は enemyStats に掛ける倍率
-//   from=初めて出る波  weight=出やすさ  stop=近づくのをやめる距離  rad=当たり半径
+//   from=初めて出る波  weight=出やすさ  stop=保つ距離  rad=当たり半径
 //   hits=当たり球 [横, 高さ, 前, 半径, 弱点か]  eye=視線と発射の高さ
+//   動き: orbit=横へ回り込む強さ  wait=攻撃の番を待つ距離  zig=左右に振れながら詰める  behind=背中側へ回る  press=下がらず押してくる
 // ---------------------------------------------------------------
 export const TYPES = {
-  walker: { name: '徘徊種', note: '離れて撃ってくる', from: 1, weight: 5, hp: 1, speed: 1, damage: 1, interval: 1, stop: 10, rad: 0.4, eye: 1.6, shot: { speed: 42, size: 0.3, color: [1, 0.22, 0.5] }, score: 100,
+  walker: { name: '徘徊種', note: '離れて撃ってくる', from: 1, weight: 5, hp: 1, speed: 1, damage: 1, interval: 1, stop: 10, orbit: 0.8, rad: 0.4, eye: 1.6, shot: { speed: 42, size: 0.3, color: [1, 0.22, 0.5] }, score: 100,
     hits: [[0, 1.45, 0, 0.36], [0, 0.8, 0, 0.34], [0, 2.0, 0.2, 0.25, 1]] },
-  runner: { name: '疾走種', note: '素早く、爪で襲う', from: 6, weight: 3, hp: 0.5, speed: 1.9, damage: 1.2, interval: 0.6, melee: 2.2, stop: 1.4, rad: 0.5, eye: 0.9, score: 80,
+  runner: { name: '疾走種', note: '素早く、爪で襲う', from: 6, weight: 3, hp: 0.5, speed: 1.9, damage: 1.2, interval: 0.6, melee: 2.2, stop: 1.4, wait: 9, orbit: 0.9, zig: 0.9, rad: 0.5, eye: 0.9, score: 80,
     hits: [[0, 0.9, 0, 0.45], [0, 0.85, -0.5, 0.36], [0, 0.85, 0.85, 0.27, 1]] },
-  burster: { name: '炸裂種', note: '近づいて破裂する。離れて撃て', from: 12, weight: 2, hp: 0.7, speed: 1.35, damage: 4, blast: 6, stop: 1.5, rad: 0.5, eye: 1.2, score: 120,
+  burster: { name: '炸裂種', note: '近づいて破裂する。離れて撃て', from: 12, weight: 2, hp: 0.7, speed: 1.35, damage: 4, blast: 6, stop: 1.5, wait: 14, orbit: 0.5, press: true, rad: 0.5, eye: 1.2, score: 120,
     hits: [[0, 1.25, 0, 0.66], [0, 1.15, 0.68, 0.22, 1]] },
-  flyer: { name: '飛翔種', note: '頭上から撃ってくる', from: 18, weight: 2, hp: 0.6, speed: 1.2, damage: 0.7, interval: 0.9, stop: 20, rad: 0.6, fly: 6, eye: 0, shot: { speed: 36, size: 0.26, color: [1, 0.72, 0.1] }, score: 130,
+  flyer: { name: '飛翔種', note: '頭上から撃ってくる', from: 18, weight: 2, hp: 0.6, speed: 1.2, damage: 0.7, interval: 0.9, stop: 18, orbit: 1, behind: true, rad: 0.6, fly: 6, eye: 0, shot: { speed: 36, size: 0.26, color: [1, 0.72, 0.1] }, score: 130,
     hits: [[0, 0, 0, 0.55], [0, -0.05, 0.5, 0.26, 1]] },
-  brute: { name: '重殻種', note: '硬い殻。頭を狙え', from: 32, weight: 1, hp: 3.5, speed: 0.6, damage: 2, interval: 1.6, stop: 14, rad: 0.9, eye: 2.0, shot: { speed: 28, size: 0.6, color: [1, 0.42, 0.1] }, score: 300,
+  brute: { name: '重殻種', note: '硬い殻。頭を狙え', from: 32, weight: 1, hp: 3.5, speed: 0.6, damage: 2, interval: 1.6, stop: 6, orbit: 0.3, press: true, rad: 0.9, eye: 2.0, shot: { speed: 28, size: 0.6, color: [1, 0.42, 0.1] }, score: 300,
     hits: [[0, 2.1, -0.1, 0.9], [0, 1.1, 0, 0.7], [0, 1.95, 0.95, 0.4, 1]] },
-  reaper: { name: '刈取種', note: '群れを率いる大型個体。胸の核を撃て', boss: true, weight: 0, hp: 25, speed: 0.8, damage: 2, interval: 0.6, stop: 13, rad: 1.4, eye: 4.6, shot: { speed: 50, size: 0.45, color: [1, 0.15, 0.4] }, score: 3000,
+  reaper: { name: '刈取種', note: '群れを率いる大型個体。胸の核を撃て', boss: true, weight: 0, hp: 25, speed: 0.8, damage: 2, interval: 0.6, stop: 13, orbit: 0.6, rad: 1.4, eye: 4.6, shot: { speed: 50, size: 0.45, color: [1, 0.15, 0.4] }, score: 3000,
     hits: [[0, 4.2, 0, 0.95], [0, 2.7, 0, 0.8], [0, 1.2, 0, 0.9], [0, 5.75, 0.25, 0.55, 1], [0, 4.2, 0.75, 0.5, 1]] },
 };
 export const BOSS_EVERY = 25;

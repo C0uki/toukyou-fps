@@ -1,5 +1,6 @@
 // 成長と難易度の自己検査: npm test
 import assert from 'node:assert';
+import { createFlow, steer, takeToken } from '../src/ai.js';
 import { createQuadtree } from '../src/quadtree.js';
 import { SKILLS, FINAL_WAVE, wavePoints, canBuy, unlocked, newLevels, playerStats, enemyStats, realism, roster, TYPES, BOSS_EVERY } from '../src/progress.js';
 
@@ -46,6 +47,32 @@ for (let k = 0; k < 200; k++) {
   const want = pts.filter((p) => p.x >= x && p.x <= x1 && p.z >= z && p.z <= z1);
   const got = qt.query(x, z, x1, z1, []);
   assert(got.length === want.length && want.every((p) => got.includes(p)), '四分木の取りこぼし');
+}
+// フローフィールド: コの字の壁の奥からでも、坂を下ればプレイヤーに着く。囲まれた場所には道がない
+{
+  const walls = [[-10, 5, 10, 7], [-10, -10, -8, 7], [8, -10, 10, 7], [20, 20, 30, 21], [20, 29, 30, 30], [20, 20, 21, 30], [29, 20, 30, 30]];
+  const hit = (x, z, r) => walls.some(([a, b, c, d]) => x > a - r && x < c + r && z > b - r && z < d + r);
+  const f = createFlow({ minX: -40, minZ: -40, maxX: 40, maxZ: 40 }, hit, 0.5, 60);
+  for (let i = 0; i < 100; i++) f.step(0, 20, 100);
+  const p = { x: 0, z: 0 }, o = {};
+  let n = 0;
+  while (Math.hypot(p.x, p.z - 20) > 1.5 && n++ < 400) { assert(f.dir(p.x, p.z, o)); p.x += o.x * 0.25; p.z += o.z * 0.25; assert(!hit(p.x, p.z, 0), '壁に入った'); }
+  assert(n < 400, 'プレイヤーに着かない');
+  assert(!f.dir(25, 25, o) && f.dist(25, 25) === 0, '囲まれた場所に道がある');
+}
+// ステアリング: 行きたい向きがふさがれたら、近い別の向きへそれる。行きたくなければ止まる
+{
+  const o = { x: 0, z: 0 };
+  steer([1, 0, 1], () => 0, o); assert(o.x > 0.99);
+  steer([1, 0, 1], (x) => (x > 0.9 ? 1 : 0), o); assert(o.x > 0.3 && o.x < 0.9);
+  steer([], () => 0, o); assert(o.x === 0 && o.z === 0);
+}
+// トークン: 上限まで。倒れた敵の分は次の敵が使える
+{
+  const es = Array.from({ length: 5 }, () => ({ active: true, token: null }));
+  assert.equal(es.filter((e) => takeToken(e, 'shot', 3, 1, es)).length, 3);
+  assert(takeToken(es[4], 'melee', 1, 1, es), '別の攻撃とは数を分ける');
+  es[0].active = false; assert(takeToken(es[3], 'shot', 3, 1, es));
 }
 for (const [k, t] of Object.entries(TYPES)) assert(t.shot || t.melee || t.blast, `${k} に攻撃手段がある`);
 console.log('OK', { スキル合計: total, 獲得合計: earned, 第1波: enemyStats(1), 第100波: f, 撃破弾数: [75 / base.damage, f.hp / max.damage].map(Math.ceil) });
