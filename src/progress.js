@@ -59,16 +59,16 @@ export function playerStats(levels) {
   };
 }
 
-// 第1波は従来と同じ強さ。そこから100波かけてゆるやかに上がり、エンドレスではそのまま上がり続ける
+// 第1波から手応えを出し、100波かけてゆるやかに上がる。エンドレスではそのまま上がり続ける
 export function enemyStats(w) {
   const n = w - 1;
   return {
-    count: Math.min(40, 4 + Math.floor(n * 0.22)),
-    hp: 75 + n * 6,
-    speed: Math.min(6.5, 2.95 + n * 0.036),
-    damage: 6 + n * 0.08,
-    fireInterval: Math.max(1.2, 1.9 - n * 0.006),
-    aim: Math.min(1.3, 0.9 + n * 0.003),
+    count: Math.min(40, 6 + Math.floor(n * 0.2)),
+    hp: 90 + n * 5.85,
+    speed: Math.min(6.5, 3.8 + n * 0.027),
+    damage: 9 + n * 0.05,
+    fireInterval: Math.max(1.2, 1.5 - n * 0.002),
+    aim: Math.min(1.3, 1.1 + n * 0.001),
   };
 }
 

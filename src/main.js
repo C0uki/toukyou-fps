@@ -149,7 +149,7 @@ const enemies = [];
 for (let i = 0; i < MAX_ENEMIES; i++) {
   const view = createAlien();
   scene.add(view.group);
-  enemies.push({ active: false, dying: 0, type: 'walker', t: TYPES.walker, x: 0, y: 0, z: 0, rot: 0, hp: 0, maxHp: 1, speed: 0, fireT: 0, reveal: 0, flashT: 0, stuck: 0, sideT: 0, side: 1, best: 0, noProg: 0, view, group: view.group, ghost: view.ghost });
+  enemies.push({ active: false, dying: 0, type: 'walker', t: TYPES.walker, x: 0, y: 0, z: 0, rot: 0, hp: 0, maxHp: 1, speed: 0, fireT: 0, reveal: 0, flashT: 0, stuck: 0, sideT: 0, turnT: 0, side: 1, best: 0, noProg: 0, view, group: view.group, ghost: view.ghost });
 }
 
 // ---------------------------------------------------------------
@@ -649,12 +649,17 @@ function updateEnemies(dt) {
     }
     if (!e.active) continue;
     const dx = player.x - e.x, dz = player.z - e.z;
-    const dist = Math.hypot(dx, dz);
+    const dist = Math.hypot(dx, dz) || 1e-6;
 
-    // プレイヤーへ寄る。建物に引っかかったら横へ逃げる
-    if (dist > e.t.stop) {
+    // プレイヤーへ寄る。撃つ種類は間合いに入ったら横へ回り込み続ける。建物に引っかかったら横へ逃げる
+    const orbit = e.t.shot && dist < e.t.stop + 2;
+    if (dist > e.t.stop || orbit) {
       let ux = dx / dist, uz = dz / dist;
-      if (e.sideT > 0) { e.sideT -= dt; const t = ux; ux = -uz * e.side; uz = t * e.side; }
+      if (orbit) {
+        if ((e.turnT -= dt) <= 0) { e.turnT = 0.8 + Math.random() * 1.8; e.side = -e.side; }
+        const k = Math.max(-0.7, Math.min(0.7, (dist - e.t.stop) * 0.35)), s = Math.sqrt(1 - k * k) * e.side; // 近すぎれば下がる
+        const t = ux; ux = ux * k - uz * s; uz = uz * k + t * s;
+      } else if (e.sideT > 0) { e.sideT -= dt; const t = ux; ux = -uz * e.side; uz = t * e.side; }
       const step = e.speed * dt;
       tmp.x = e.x + ux * step; tmp.z = e.z + uz * step;
       city.collide(tmp, e.t.rad);
@@ -662,10 +667,11 @@ function updateEnemies(dt) {
       e.x = tmp.x; e.z = tmp.z;
       own.uPhase.value += moved * (3.4 / Math.sqrt(e.t.hits[0][1] + 0.6)); // 歩幅に合わせて脚を動かす
       if (moved < step * 0.35) e.stuck += dt; else e.stuck = Math.max(0, e.stuck - dt);
-      if (e.stuck > 0.4) { e.stuck = 0; e.sideT = 1 + Math.random() * 2; e.side = Math.random() < 0.5 ? 1 : -1; }
+      if (orbit) { if (e.stuck > 0.2) { e.stuck = 0; e.side = -e.side; } }
+      else if (e.stuck > 0.4) { e.stuck = 0; e.sideT = 1 + Math.random() * 2; e.side = Math.random() < 0.5 ? 1 : -1; }
       // 8秒たっても近づけていなければ、視線の通る別の地点へ出し直す
       // ponytail: 経路探索の代わりの出し直し。不自然に見えるなら粗いグリッドの BFS にする
-      if (dist < e.best - 2) { e.best = dist; e.noProg = 0; } else e.noProg += dt;
+      if (orbit || dist < e.best - 2) { e.best = dist; e.noProg = 0; } else e.noProg += dt;
       if (e.noProg > 8 && !placeEnemy(e, true)) e.noProg = 0;
     } else { e.best = dist; e.noProg = 0; }
     // 敵同士で重ならないように押し合う。押したあとも壁の外へ戻す

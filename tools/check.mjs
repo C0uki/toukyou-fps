@@ -19,7 +19,7 @@ assert(!canBuy(dmg2, lv, 999)); lv.rate1 = 1; assert(canBuy(dmg2, lv, 8)); asser
 const max = playerStats(Object.fromEntries(SKILLS.map((s) => [s.id, s.max])));
 const base = playerStats(newLevels());
 for (const v of Object.values(max)) assert(v > 0);
-assert.equal(enemyStats(1).count, 4); assert.equal(enemyStats(1).hp, 75); assert.equal(enemyStats(1).damage, 6);
+assert.equal(enemyStats(1).count, 6); assert.equal(enemyStats(1).hp, 90); assert.equal(enemyStats(1).damage, 9);
 for (let w = 1; w < 300; w++) {
   const a = enemyStats(w), b = enemyStats(w + 1);
   assert(b.hp > a.hp && b.damage > a.damage && b.count >= a.count && b.count <= 40, `第${w}波から弱くならない`);
