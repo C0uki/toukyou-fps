@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TOKYO SCAN OPS — 新宿</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #010407; color: #7fe9ff;
+    font-family: "BIZ UDGothic", "MS Gothic", "Osaka-Mono", "Noto Sans Mono CJK JP", monospace; }
+  canvas#view { display: block; }
+  .hud { position: fixed; pointer-events: none; text-shadow: 0 0 6px #00c8ff88; font-size: 14px; letter-spacing: .05em; }
+  #stats { left: 20px; bottom: 44px; line-height: 1.6; }
+  #stats b { color: #fff; font-weight: normal; }
+  #ammo { right: 24px; bottom: 44px; text-align: right; font-size: 13px; }
+  #ammo .big { font-size: 34px; color: #fff; }
+  #scanbar { width: 180px; height: 4px; background: #0a2a33; margin-top: 4px; }
+  #scanbar i { display: block; height: 100%; width: 100%; background: #00e1ff; }
+  #hpbar { width: 180px; height: 4px; background: #0a2a33; margin-top: 4px; }
+  #hpbar i { display: block; height: 100%; width: 100%; background: #ff5a2a; }
+  #cross { left: 50%; top: 50%; width: 24px; height: 24px; margin: -12px 0 0 -12px; }
+  #hitmark { left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 2px solid #fff; transform: rotate(45deg); opacity: 0; }
+  #dmgdir { left: 50%; top: 50%; width: 220px; height: 220px; margin: -110px 0 0 -110px; opacity: 0; }
+  #dmgdir i { position: absolute; left: 70px; top: 0; width: 80px; height: 80px; border-radius: 50%;
+    border-top: 6px solid #ff3a1a; filter: drop-shadow(0 0 6px #ff3a1a); }
+  #vignette { inset: 0; background: radial-gradient(ellipse at center, transparent 55%, #ff200088 100%); opacity: 0; }
+  #mini { right: 16px; top: 16px; border: 1px solid #00c8ff88; background: #00080c; box-shadow: 0 0 12px #00c8ff33; }
+  #minilabel { right: 20px; top: 240px; font-size: 11px; opacity: .7; }
+  #msg { left: 0; right: 0; top: 28%; text-align: center; font-size: 26px; letter-spacing: .3em; color: #fff; opacity: 0; }
+  #credit { left: 20px; bottom: 12px; font-size: 11px; opacity: .75; z-index: 20; }
+  #topinfo { left: 20px; top: 16px; font-size: 12px; opacity: .7; }
+  .screen { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: #010407d0; z-index: 10; cursor: pointer; text-align: center; }
+  .screen h1 { font-size: 44px; letter-spacing: .12em; margin: 0 0 8px; color: #fff; text-shadow: 0 0 18px #00c8ff; font-weight: normal; }
+  .screen h2 { font-size: 22px; letter-spacing: .3em; margin: 0 0 24px; font-weight: normal; }
+  .screen table { border-collapse: collapse; font-size: 14px; margin: 12px auto 24px; }
+  .screen td { padding: 3px 14px; text-align: left; }
+  .screen td:first-child { color: #fff; text-align: right; }
+  .screen .blink { animation: blink 1.2s steps(2) infinite; color: #fff; }
+  .screen .note { font-size: 12px; opacity: .65; margin-top: 18px; }
+  .hidden { display: none !important; }
+  @keyframes blink { 50% { opacity: 0; } }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div class="hud" id="topinfo">新宿監視網 / SECTOR 160-ST / 夜間熱源追跡</div>
+<div class="hud" id="stats">
+  体力 <b id="hp">100</b><div id="hpbar"><i></i></div>
+  ウェーブ <b id="wave">-</b>　スコア <b id="score">0</b><br>
+  スキャン[Q] <b id="scan">準備完了</b><div id="scanbar"><i></i></div>
+</div>
+<div class="hud" id="ammo"><span class="big" id="mag">30</span> / 30<br><span id="ammostate">弾薬</span></div>
+<svg class="hud" id="cross" viewBox="0 0 24 24"><path d="M12 2v6M12 16v6M2 12h6M16 12h6" stroke="#7fe9ff" stroke-width="2"/><circle cx="12" cy="12" r="1" fill="#fff"/></svg>
+<div class="hud" id="hitmark"></div>
+<div class="hud" id="dmgdir"><i></i></div>
+<div class="hud" id="vignette"></div>
+<canvas class="hud" id="mini" width="220" height="220"></canvas>
+<div class="hud" id="minilabel">広域監視 / 北↑ 半径220m</div>
+<div class="hud" id="msg"></div>
+<div class="hud" id="credit">3D都市モデル: 国土交通省 Project PLATEAU</div>
+
+<div class="screen" id="title">
+  <h1>TOKYO SCAN OPS — 新宿</h1>
+  <h2>熱源追跡作戦</h2>
+  <table>
+    <tr><td>マウス</td><td>視点</td></tr>
+    <tr><td>W A S D</td><td>移動</td></tr>
+    <tr><td>Shift</td><td>ダッシュ</td></tr>
+    <tr><td>Space</td><td>ジャンプ</td></tr>
+    <tr><td>左クリック</td><td>射撃</td></tr>
+    <tr><td>R</td><td>リロード</td></tr>
+    <tr><td>Q</td><td>スキャン(8秒ごと)/ 建物越しに熱源を表示</td></tr>
+    <tr><td>Esc</td><td>一時停止</td></tr>
+  </table>
+  <div class="blink" id="titlehint">データ読込中…</div>
+  <div class="note">新宿駅周辺 1320 棟 / 3D都市モデル: 国土交通省 Project PLATEAU</div>
+</div>
+<div class="screen hidden" id="pause">
+  <h1>一時停止</h1>
+  <div class="blink">クリックで再開</div>
+</div>
+<div class="screen hidden" id="over">
+  <h1>信号途絶</h1>
+  <h2>ゲームオーバー</h2>
+  <table>
+    <tr><td>スコア</td><td id="overscore">0</td></tr>
+    <tr><td>到達ウェーブ</td><td id="overwave">1</td></tr>
+  </table>
+  <div class="blink">クリックで再出撃</div>
+</div>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

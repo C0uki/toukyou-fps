@@ -1,0 +1,30 @@
+{
+  "name": "toukyou-fps",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "data": "node tools/extract.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/C0uki/toukyou-fps.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/C0uki/toukyou-fps/issues"
+  },
+  "homepage": "https://github.com/C0uki/toukyou-fps#readme",
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.4"
+  }
+}
