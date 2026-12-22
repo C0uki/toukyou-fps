@@ -59,6 +59,11 @@ for (let k = 0; k < 200; k++) {
   while (Math.hypot(p.x, p.z - 20) > 1.5 && n++ < 400) { assert(f.dir(p.x, p.z, o)); p.x += o.x * 0.25; p.z += o.z * 0.25; assert(!hit(p.x, p.z, 0), '壁に入った'); }
   assert(n < 400, 'プレイヤーに着かない');
   assert(!f.dir(25, 25, o) && f.dist(25, 25) === 0, '囲まれた場所に道がある');
+  // 壁に張り付いても(隣のマスがすべて余裕不足でも)道が途切れない
+  const g = createFlow({ minX: -40, minZ: -40, maxX: 40, maxZ: 40 }, hit, 1.5, 60);
+  for (let i = 0; i < 4; i++) g.step(0, 7.4, 1e9); assert(g.dist(0, 30) > 0, '壁際で地図が空になる');
+  const slot = createFlow({ minX: -40, minZ: -40, maxX: 40, maxZ: 40 }, (x, z, r) => Math.abs(z) < 9 && Math.abs(x - 0.5) > 1 - r, 0.6, 60);
+  for (let i = 0; i < 4; i++) slot.step(0.5, 0.5, 1e9); assert(slot.dist(0, 20) > 0, '細い路地で地図が空になる');
 }
 // ステアリング: 行きたい向きがふさがれたら、近い別の向きへそれる。行きたくなければ止まる
 {

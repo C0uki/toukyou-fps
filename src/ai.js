@@ -8,7 +8,7 @@ export function createFlow(box, blocked, clear, R = 210) {
   const pass = new Uint8Array(W * H); // 0=未調査 1=通れる 2=通れない
   let cur = new Uint16Array(W * H), nxt = new Uint16Array(W * H); // 道のり+1。0=道なし
   const q = new Int32Array((2 * R + 1) ** 2);
-  let qh = 0, qt = 0, x0 = 0, x1 = 0, z0 = 0, z1 = 0, running = false;
+  let qh = 0, qt = 0, x0 = 0, x1 = 0, z0 = 0, z1 = 0, running = false, loose = 5;
   const ix = (x) => Math.min(W - 1, Math.max(0, Math.floor(x - box.minX)));
   const iz = (z) => Math.min(H - 1, Math.max(0, Math.floor(z - box.minZ)));
   const visit = (x, z, d) => {
@@ -16,7 +16,8 @@ export function createFlow(box, blocked, clear, R = 210) {
     const c = x + z * W;
     if (nxt[c]) return;
     if (!pass[c]) pass[c] = blocked(box.minX + x + 0.5, box.minZ + z + 0.5, clear) ? 2 : 1;
-    if (pass[c] === 2) return;
+    // プレイヤーは壁に 0.4m まで寄れる。周り(loose)は壁の中でなければ通し、道が出発点で途切れないようにする
+    if (pass[c] === 2 && (d > loose || blocked(box.minX + x + 0.5, box.minZ + z + 0.5, 0.1))) return;
     nxt[c] = d; q[qt++] = c;
   };
   // 周囲8マスで一番道のりの短いマス。角を斜めに横切る動きは除く
@@ -50,7 +51,10 @@ export function createFlow(box, blocked, clear, R = 210) {
         const c = q[qh++], x = c % W, z = (c - x) / W, d = nxt[c] + 1;
         visit(x + 1, z, d); visit(x - 1, z, d); visit(x, z + 1, d); visit(x, z - 1, d);
       }
-      if (qh === qt) { [cur, nxt] = [nxt, cur]; running = false; }
+      if (qh < qt) return;
+      running = false;
+      if (qt < 500 && loose < 40) { loose *= 3; return; } // 細い路地で途切れた。通す範囲を広げてやり直す
+      loose = 5; [cur, nxt] = [nxt, cur];
     },
     // 道のり(m)。道がなければ 0
     dist: (x, z) => cur[ix(x) + iz(z) * W],
