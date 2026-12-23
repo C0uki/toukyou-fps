@@ -8,7 +8,7 @@ export function createFlow(box, blocked, clear, R = 210) {
   const pass = new Uint8Array(W * H); // 0=未調査 1=通れる 2=通れない
   let cur = new Uint16Array(W * H), nxt = new Uint16Array(W * H); // 道のり+1。0=道なし
   const q = new Int32Array((2 * R + 1) ** 2);
-  let qh = 0, qt = 0, x0 = 0, x1 = 0, z0 = 0, z1 = 0, running = false, loose = 5;
+  let qh = 0, qt = 0, x0 = 0, x1 = 0, z0 = 0, z1 = 0, running = false, loose = 5, from = -1, done = -1; // from=作りかけの地図の出発点 done=できあがった地図の出発点
   const ix = (x) => Math.min(W - 1, Math.max(0, Math.floor(x - box.minX)));
   const iz = (z) => Math.min(H - 1, Math.max(0, Math.floor(z - box.minZ)));
   const visit = (x, z, d) => {
@@ -43,9 +43,11 @@ export function createFlow(box, blocked, clear, R = 210) {
     step(px, pz, n) {
       if (!running) {
         const x = ix(px), z = iz(pz);
+        from = x + z * W;
+        if (from === done) return; // 同じマスにいる間は、作り直しても同じ地図になる
         x0 = Math.max(0, x - R); x1 = Math.min(W - 1, x + R); z0 = Math.max(0, z - R); z1 = Math.min(H - 1, z + R);
         nxt.fill(0); qh = 0; qt = 0; running = true;
-        nxt[x + z * W] = 1; q[qt++] = x + z * W;
+        nxt[from] = 1; q[qt++] = from;
       }
       while (n-- > 0 && qh < qt) {
         const c = q[qh++], x = c % W, z = (c - x) / W, d = nxt[c] + 1;
@@ -54,7 +56,7 @@ export function createFlow(box, blocked, clear, R = 210) {
       if (qh < qt) return;
       running = false;
       if (qt < 500 && loose < 40) { loose *= 3; return; } // 細い路地で途切れた。通す範囲を広げてやり直す
-      loose = 5; [cur, nxt] = [nxt, cur];
+      loose = 5; done = from; [cur, nxt] = [nxt, cur];
     },
     // 道のり(m)。道がなければ 0
     dist: (x, z) => cur[ix(x) + iz(z) * W],

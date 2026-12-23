@@ -21,6 +21,7 @@ const SCAN_SPEED = 150, SCAN_MAX = 480;
 const WAVE_HEAL = 0.25; // 波を制圧したときの回復量(最大耐久に対する割合)
 const INTRO = 7.5; // 起動演出の長さ(秒)。終わったら第1波
 const MAX_ENEMIES = 40;
+const FLOW_RATE = 120000; // 道案内の地図を1秒に調べるマス数(1枚あたり)。1周に1秒弱かかる
 
 const $ = (id) => document.getElementById(id);
 
@@ -48,8 +49,8 @@ addEventListener('resize', () => {
 // ---------------------------------------------------------------
 const data = await (await fetch(import.meta.env.BASE_URL + 'shinjuku.json')).json();
 const city = createCollision(data);
-const { mesh: cityMesh, lines: cityLines, ground, sky } = createCityMeshes(city);
-scene.add(sky, ground, cityMesh, cityLines);
+const { depth: cityDepth, mesh: cityMesh, lines: cityLines, ground, sky } = createCityMeshes(city);
+scene.add(cityDepth, cityMesh, ground, sky, cityLines);
 
 // 西口付近で、どの建物の中でもなく壁から2m以上離れた地点を探す
 function findSpawn() {
@@ -950,8 +951,9 @@ renderer.setAnimationLoop((now) => {
     real += (realism(game.wave, game.endless) - real) * Math.min(1, dt * 0.8);
     uniforms.uIntro.value = game.intro;
     updatePlayer(dt);
-    flow.step(player.x, player.z, 4000);
-    flowBig.step(player.x, player.z, 4000);
+    const cells = Math.ceil(dt * FLOW_RATE);
+    flow.step(player.x, player.z, cells);
+    flowBig.step(player.x, player.z, cells);
     if (game.intro > INTRO) updateEnemies(dt);
     if (game.state === 'playing') updateBullets(dt);
     updateScan(dt);
@@ -971,4 +973,4 @@ renderer.setAnimationLoop((now) => {
 
 toTitle();
 // 自動テスト用の入口。vite build --mode test のときだけ残る
-if (import.meta.env.MODE === 'test') window.__g = { game, player, enemies, lv: () => levels, startWave, start, bullets, enemyShoot, spawnEnemy, killEnemy, hurtEnemy, TYPES, toggleSkills, startScan, setReal: (v) => { real = v; }, getReal: () => real };
+if (import.meta.env.MODE === 'test') window.__g = { renderer, scene, camera, arm, uniforms, cityMesh, cityLines, ground, sky, game, player, enemies, lv: () => levels, startWave, start, bullets, enemyShoot, spawnEnemy, killEnemy, hurtEnemy, TYPES, toggleSkills, startScan, setReal: (v) => { real = v; }, getReal: () => real };

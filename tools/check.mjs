@@ -62,6 +62,7 @@ for (let k = 0; k < 200; k++) {
   // 壁に張り付いても(隣のマスがすべて余裕不足でも)道が途切れない
   const g = createFlow({ minX: -40, minZ: -40, maxX: 40, maxZ: 40 }, hit, 1.5, 60);
   for (let i = 0; i < 4; i++) g.step(0, 7.4, 1e9); assert(g.dist(0, 30) > 0, '壁際で地図が空になる');
+  const d0 = f.dist(0, 24); for (let i = 0; i < 3; i++) f.step(0, 30, 1e9); assert(f.dist(0, 24) !== d0 && f.dist(0, 30) === 1, '動いたのに道案内が古いまま');
   const slot = createFlow({ minX: -40, minZ: -40, maxX: 40, maxZ: 40 }, (x, z, r) => Math.abs(z) < 9 && Math.abs(x - 0.5) > 1 - r, 0.6, 60);
   for (let i = 0; i < 4; i++) slot.step(0.5, 0.5, 1e9); assert(slot.dist(0, 20) > 0, '細い路地で地図が空になる');
 }

@@ -179,6 +179,7 @@ float surfDist(vec3 w, vec3 o) { return length(w.xz - o.xz) + max(w.y, 0.0) * 2.
 
 // 光の帯。先端は白熱、後ろへ行くほど冷えて消える
 vec3 band(vec3 w, vec3 o, float r, float a, float width) {
+  if (a <= 0.0) return vec3(0.0); // 出ていないときは計算しない
   float k = r - surfDist(w, o);
   float m = smoothstep(-1.5, 0.0, k) * (1.0 - smoothstep(0.0, width, k));
   return thermal(m) * m * a;
@@ -206,6 +207,7 @@ const vec3 SUN = vec3(${SUN.join(', ')}); // 南西の空
 float dayness() { return smoothstep(0.5, 1.0, uReal); }
 // 建物ごとに順番をずらして実景化する(0..1)
 float localReal(float seed) { return clamp(uReal * 1.6 - seed * 0.6, 0.0, 1.0); }
+float lineKeep(float seed) { return 1.0 - smoothstep(0.1, 0.55, localReal(seed)); } // 輪郭線の濃さ
 vec3 skyCol(vec3 d) {
   float t = clamp(d.y, 0.0, 1.0), day = dayness();
   vec3 night = mix(vec3(0.07, 0.08, 0.13), vec3(0.008, 0.014, 0.04), sqrt(t));
@@ -230,6 +232,7 @@ flat varying vec3 vB; // 高さ, 壁の長さ, 乱数
 varying vec3 vW;
 varying float vTop;
 varying float vRise;
+invariant gl_Position; // 奥行きだけの描画と、色の描画で同じ値にする
 void main() {
   vRise = riseOf(aInfo.xy);
   vec3 p = position;
@@ -240,6 +243,12 @@ void main() {
   vec4 w = modelMatrix * vec4(p, 1.0);
   vW = w.xyz;
   gl_Position = projectionMatrix * viewMatrix * w;
+  // 見えない建物は画面の外へ出して、画素の計算をさせない
+  bool hidden = vRise <= 0.001;
+#ifdef LINES
+  hidden = hidden || lineKeep(aWall.z) <= 0.0;
+#endif
+  if (hidden) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }
 `;
 
@@ -256,7 +265,7 @@ varying float vRise;
 float stripeI(float x, float duty) { return duty * floor(x) + min(fract(x), duty); }
 float stripe(float x, float duty, float w) { w = max(w, 0.001); return (stripeI(x + w * 0.5, duty) - stripeI(x - w * 0.5, duty)) / w; }
 
-vec3 facade(float real, vec3 N, vec3 V, vec2 cell, vec2 fw, vec2 suv, vec4 sign) {
+vec3 facade(float real, vec3 N, vec3 V, vec2 cell, vec2 fw, vec4 sign) {
   float seed = vB.z, u = vU, y = vW.y, day = dayness();
   float tower = step(60.0, vB.x);
   float light = (0.10 + 0.42 * day) + max(dot(N, SUN), 0.0) * 0.62 * day;
@@ -271,8 +280,10 @@ vec3 facade(float real, vec3 N, vec3 V, vec2 cell, vec2 fw, vec2 suv, vec4 sign)
     return c * light * mat;
   }
   // 雨だれ・汚れ・タイル目地
-  float dirt = noise(vec2(u * 1.7 + seed * 50.0, y * 0.12)) * 0.6 + noise(vec2(u, y) * 0.9) * 0.4;
-  wall *= mix(1.0, 0.78 + 0.36 * dirt, fine);
+  if (fine > 0.0) {
+    float dirt = noise(vec2(u * 1.7 + seed * 50.0, y * 0.12)) * 0.6 + noise(vec2(u, y) * 0.9) * 0.4;
+    wall *= mix(1.0, 0.78 + 0.36 * dirt, fine);
+  }
   float ao = 0.6 + 0.4 * smoothstep(0.0, 14.0, y);
   vec3 c = wall * light * ao * mat;
 
@@ -280,21 +291,23 @@ vec3 facade(float real, vec3 N, vec3 V, vec2 cell, vec2 fw, vec2 suv, vec4 sign)
   vec2 duty = tower > 0.5 ? vec2(0.92, 0.74) : vec2(0.5 + 0.3 * hash1(seed * 13.0), 0.46 + 0.1 * hash1(seed * 7.0));
   float win = stripe(cell.x, duty.x, fw.x) * stripe(cell.y, duty.y, fw.y);
   win *= step(1.0, cell.y) * (1.0 - smoothstep(vB.x - 1.6, vB.x - 1.4, y));
-  vec2 id = floor(cell);
-  float far = smoothstep(0.35, 1.2, max(fw.x, fw.y));
-  float lit = mix(step(0.62, hash2(id + floor(seed * 997.0))), 0.38, far);
-  float bright = 0.55 + 0.45 * hash2(id + 3.7);
-  vec3 lamp = mix(vec3(1.0, 0.80, 0.50), vec3(0.82, 0.92, 1.0), step(0.55, hash1(seed * 23.0 + tower)));
   vec3 R = reflect(-V, N);
   float fres = 0.22 + 0.7 * pow(1.0 - max(dot(N, V), 0.0), 4.0);
-  vec3 glass = vec3(0.05, 0.07, 0.09) * (0.4 + day) + skyCol(vec3(R.x, abs(R.y) + 0.08, R.z)) * fres * mat;
-  // 近くでは窓枠とブラインドが見える
-  vec2 f = fract(cell) / duty;
-  float frame = max(smoothstep(0.035, 0.02, min(min(f.x, 1.0 - f.x), abs(f.x - 0.5) + 0.012)), smoothstep(0.05, 0.03, min(f.y, 1.0 - f.y)));
-  glass = mix(glass, vec3(0.55, 0.56, 0.54) * light, step(hash2(id + 9.1), 0.35) * step(1.0 - 0.6 * hash2(id + 5.5), f.y) * fine * (1.0 - far) * 0.7);
-  glass += lamp * lit * bright * mix(0.85, 0.10, day) * (0.75 + 0.25 * f.y);
-  glass = mix(glass, vec3(0.16) * light * 1.4, frame * fine * (1.0 - far));
-  c = mix(c, glass, win * smoothstep(0.0, 0.18, real));
+  if (win > 0.0) {
+    vec2 id = floor(cell);
+    float far = smoothstep(0.35, 1.2, max(fw.x, fw.y));
+    float lit = mix(step(0.62, hash2(id + floor(seed * 997.0))), 0.38, far);
+    float bright = 0.55 + 0.45 * hash2(id + 3.7);
+    vec3 lamp = mix(vec3(1.0, 0.80, 0.50), vec3(0.82, 0.92, 1.0), step(0.55, hash1(seed * 23.0 + tower)));
+    vec3 glass = vec3(0.05, 0.07, 0.09) * (0.4 + day) + skyCol(vec3(R.x, abs(R.y) + 0.08, R.z)) * fres * mat;
+    // 近くでは窓枠とブラインドが見える
+    vec2 f = fract(cell) / duty;
+    float frame = max(smoothstep(0.035, 0.02, min(min(f.x, 1.0 - f.x), abs(f.x - 0.5) + 0.012)), smoothstep(0.05, 0.03, min(f.y, 1.0 - f.y)));
+    glass = mix(glass, vec3(0.55, 0.56, 0.54) * light, step(hash2(id + 9.1), 0.35) * step(1.0 - 0.6 * hash2(id + 5.5), f.y) * fine * (1.0 - far) * 0.7);
+    glass += lamp * lit * bright * mix(0.85, 0.10, day) * (0.75 + 0.25 * f.y);
+    glass = mix(glass, vec3(0.16) * light * 1.4, frame * fine * (1.0 - far));
+    c = mix(c, glass, win * smoothstep(0.0, 0.18, real));
+  }
 
   // 1階の店と看板(低めの建物)
   float shop = smoothstep(0.3, 0.6, real) * (1.0 - tower);
@@ -326,18 +339,21 @@ void main() {
   float floorH = vB.x > 60.0 ? 4.0 : 3.3;
   vec2 cell = vec2(vU / len * max(1.0, floor(len / bay)), vW.y / floorH);
   vec2 fw = fwidth(cell);
-  // 看板: 6m ごとに 16 種類から1つ選ぶ
-  float sid = floor(vU / 6.0);
-  float pick = floor(hash1(sid + floor(seed * 997.0) + 0.25) * 16.0);
-  vec2 suv = vec2(fract(vU / 6.0), clamp((vW.y - 3.3) / 1.2, 0.02, 0.98));
+  // 看板: 6m ごとに 16 種類から1つ選ぶ。看板のある高さだけ
   vec2 g = vec2(0.25 / 6.0, 0.25 / 1.2);
-  vec4 sign = textureGrad(uSigns, (vec2(mod(pick, 4.0), floor(pick / 4.0)) + suv) * 0.25, vec2(dFdx(vU), dFdx(vW.y)) * g, vec2(dFdy(vU), dFdy(vW.y)) * g);
-  sign.a = step(0.03, suv.x) * step(suv.x, 0.97) * step(0.25, hash1(sid + seed * 31.0)) * step(6.0 * (sid + 1.0), len + 0.01);
+  vec2 gx = vec2(dFdx(vU), dFdx(vW.y)) * g, gy = vec2(dFdy(vU), dFdy(vW.y)) * g;
+  vec4 sign = vec4(0.0);
+  if (uReal > 0.0 && vW.y >= 3.3 && vW.y < 4.5) {
+    float sid = floor(vU / 6.0);
+    float pick = floor(hash1(sid + floor(seed * 997.0) + 0.25) * 16.0);
+    vec2 suv = vec2(fract(vU / 6.0), clamp((vW.y - 3.3) / 1.2, 0.02, 0.98));
+    sign = textureGrad(uSigns, (vec2(mod(pick, 4.0), floor(pick / 4.0)) + suv) * 0.25, gx, gy);
+    sign.a = step(0.03, suv.x) * step(suv.x, 0.97) * step(0.25, hash1(sid + seed * 31.0)) * step(6.0 * (sid + 1.0), len + 0.01);
+  }
 
-  if (vRise <= 0.001) discard;
   vec3 c = vec3(0.004, 0.008, 0.012);
   float real = localReal(seed);
-  if (real > 0.0) c = haze(mix(c, facade(real, N, V, cell, fw, suv, sign), smoothstep(0.0, 0.12, real)), vW, real);
+  if (real > 0.0) c = haze(mix(c, facade(real, N, V, cell, fw, sign), smoothstep(0.0, 0.12, real)), vW, real);
   // 立ち上がり中は上端が光る
   if (vRise < 0.999) c += vec3(0.0, 0.8, 1.0) * smoothstep(vTop - 2.0, vTop, vW.y) * 0.8;
   c += band(vW, uOrigin, introR(), smoothstep(7.5, 5.5, uIntro), 40.0) * 0.8;
@@ -353,8 +369,7 @@ varying vec3 vW;
 varying float vTop;
 varying float vRise;
 void main() {
-  float keep = 1.0 - smoothstep(0.1, 0.55, localReal(vB.z));
-  if (vRise <= 0.001 || keep <= 0.0) discard;
+  float keep = lineKeep(vB.z);
   float fog = 1.0 - 0.85 * smoothstep(80.0, 900.0, distance(vW, cameraPosition));
   vec3 c = vec3(0.0, 0.75, 0.95) * 0.75 * fog;
   c += band(vW, uOrigin, introR(), smoothstep(7.5, 5.5, uIntro), 40.0) * 1.5;
@@ -377,34 +392,44 @@ ${COMMON}
 uniform vec4 uBox;
 uniform sampler2D uShade;
 varying vec3 vW;
-float gridLine(vec2 p, float size) {
-  vec2 g = abs(fract(p / size - 0.5) - 0.5) / fwidth(p / size);
+float gridLine(vec2 p, vec2 fw, float size) { // fw = fwidth(p)。微分は分岐の外で取る
+  vec2 g = abs(fract(p / size - 0.5) - 0.5) / (fw / size);
   return 1.0 - min(min(g.x, g.y), 1.0);
 }
 void main() {
-  // 起動演出: 起点からの輪が広がった範囲だけグリッドが現れる
+  vec2 fw = fwidth(vW.xz);
+  vec2 shade = texture2D(uShade, (vW.xz - uArea.xy) / uArea.zw).rg;
+  float paved = smoothstep(0.12, 0.65, uReal); // 0=グリッドだけ 1=舗装だけ
   float d = length(vW.xz - uOrigin.xz);
   float rr = uIntro * 320.0;
-  float reveal = smoothstep(rr, rr - 20.0, d);
-  float g = gridLine(vW.xz, 10.0) * 0.35 + gridLine(vW.xz, 100.0) * 0.8;
-  float fog = 1.0 - 0.9 * smoothstep(60.0, 700.0, distance(vW, cameraPosition));
-  float inBox = step(uBox.x, vW.x) * step(vW.x, uBox.y) * step(uBox.z, vW.z) * step(vW.z, uBox.w);
-  vec3 c = vec3(0.0, 0.45, 0.6) * g * fog * reveal * (0.25 + 0.75 * inBox);
-  c += vec3(0.0, 0.04, 0.06) * reveal * inBox;
-  // 舗装した地面: 建物のそばは歩道のタイル、離れるとアスファルト。昼は建物の影が落ちる
-  vec2 shade = texture2D(uShade, (vW.xz - uArea.xy) / uArea.zw).rg;
-  float day = dayness();
-  float walk = smoothstep(0.10, 0.13, shade.g);
-  float curb = smoothstep(0.085, 0.10, shade.g) * (1.0 - walk);
-  vec3 road = vec3(0.23, 0.23, 0.24) * (0.82 + 0.25 * noise(vW.xz * 0.35) + 0.16 * noise(vW.xz * 9.0));
-  float tile = max(gridLine(vW.xz, 0.6), gridLine(vW.xz, 3.0) * 0.6) * exp(-distance(vW, cameraPosition) * 0.06);
-  vec3 pave = vec3(0.46, 0.44, 0.42) * (0.88 + 0.2 * noise(vW.xz * 1.3)) * (1.0 - 0.28 * tile);
-  vec3 real = mix(mix(road, pave, walk), vec3(0.62), curb);
-  real *= mix(0.2, 0.78 + 0.85 * (1.0 - shade.r), day) * (1.0 - 0.35 * shade.g);
-  real += vec3(1.0, 0.72, 0.42) * shade.g * 0.13 * (1.0 - day); // 店の灯りの照り返し
-  c = mix(c, haze(real, vW, 1.0), smoothstep(0.12, 0.65, uReal));
+  vec3 c = vec3(0.0);
+  if (paved < 1.0) {
+    // 起動演出: 起点からの輪が広がった範囲だけグリッドが現れる
+    float reveal = smoothstep(rr, rr - 20.0, d);
+    float g = gridLine(vW.xz, fw, 10.0) * 0.35 + gridLine(vW.xz, fw, 100.0) * 0.8;
+    float fog = 1.0 - 0.9 * smoothstep(60.0, 700.0, distance(vW, cameraPosition));
+    float inBox = step(uBox.x, vW.x) * step(vW.x, uBox.y) * step(uBox.z, vW.z) * step(vW.z, uBox.w);
+    c = vec3(0.0, 0.45, 0.6) * g * fog * reveal * (0.25 + 0.75 * inBox);
+    c += vec3(0.0, 0.04, 0.06) * reveal * inBox;
+  }
+  if (paved > 0.0) {
+    // 舗装した地面: 建物のそばは歩道のタイル、離れるとアスファルト。昼は建物の影が落ちる
+    float day = dayness();
+    float walk = smoothstep(0.10, 0.13, shade.g);
+    float curb = smoothstep(0.085, 0.10, shade.g) * (1.0 - walk);
+    vec3 road = vec3(0.0), pave = vec3(0.0);
+    if (walk < 1.0) road = vec3(0.23, 0.23, 0.24) * (0.82 + 0.25 * noise(vW.xz * 0.35) + 0.16 * noise(vW.xz * 9.0));
+    if (walk > 0.0) {
+      float tile = max(gridLine(vW.xz, fw, 0.6), gridLine(vW.xz, fw, 3.0) * 0.6) * exp(-distance(vW, cameraPosition) * 0.06);
+      pave = vec3(0.46, 0.44, 0.42) * (0.88 + 0.2 * noise(vW.xz * 1.3)) * (1.0 - 0.28 * tile);
+    }
+    vec3 real = mix(mix(road, pave, walk), vec3(0.62), curb);
+    real *= mix(0.2, 0.78 + 0.85 * (1.0 - shade.r), day) * (1.0 - 0.35 * shade.g);
+    real += vec3(1.0, 0.72, 0.42) * shade.g * 0.13 * (1.0 - day); // 店の灯りの照り返し
+    c = mix(c, haze(real, vW, 1.0), paved);
+  }
   // 輪の先端
-  c += thermal(1.0 - abs(d - rr) / 12.0) * step(abs(d - rr), 12.0) * smoothstep(5.0, 3.0, uIntro) * 0.6;
+  if (uIntro < 5.0) c += thermal(1.0 - abs(d - rr) / 12.0) * step(abs(d - rr), 12.0) * smoothstep(5.0, 3.0, uIntro) * 0.6;
   c += band(vW, uScanO, uScanR, uScanA, 30.0) * 0.7;
   gl_FragColor = vec4(c, 1.0);
 }
@@ -414,7 +439,7 @@ const SKY_VS = /* glsl */ `
 varying vec3 vD;
 void main() {
   vD = position;
-  gl_Position = projectionMatrix * viewMatrix * vec4(position + cameraPosition, 1.0);
+  gl_Position = (projectionMatrix * viewMatrix * vec4(position + cameraPosition, 1.0)).xyww; // 一番奥
 }
 `;
 const SKY_FS = /* glsl */ `
@@ -520,18 +545,23 @@ export function createCityMeshes(col) {
   geo.setAttribute('aInfo', new THREE.Float32BufferAttribute(info, 3));
   geo.setAttribute('aWall', new THREE.Float32BufferAttribute(wall, 3));
   geo.computeBoundingSphere();
-  const buildMat = new THREE.ShaderMaterial({
-    uniforms, vertexShader: BUILD_VS, fragmentShader: BUILD_FS, side: THREE.DoubleSide,
+  const buildMat = (fragmentShader, more) => new THREE.ShaderMaterial({
+    uniforms, vertexShader: BUILD_VS, fragmentShader, side: THREE.DoubleSide,
     polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, // 輪郭線が面に埋もれないように
+    ...more,
   });
-  const mesh = new THREE.Mesh(geo, buildMat);
-  mesh.frustumCulled = false; // 起動演出で頂点が動くため
+  // 壁の色は計算が重いので、先に奥行きだけを描き、手前に見える壁だけ色を計算する。
+  // 描く順: 建物の奥行き → 敵(0) → 建物の色 → 地面 → 空
+  const depth = new THREE.Mesh(geo, buildMat('void main() { gl_FragColor = vec4(0.0); }', { colorWrite: false }));
+  const mesh = new THREE.Mesh(geo, buildMat(BUILD_FS, { depthWrite: false }));
+  depth.renderOrder = -1; mesh.renderOrder = 1;
+  depth.frustumCulled = mesh.frustumCulled = false; // 起動演出で頂点が動くため
 
   const lgeo = new THREE.BufferGeometry();
   lgeo.setAttribute('position', new THREE.Float32BufferAttribute(lpos, 3));
   lgeo.setAttribute('aInfo', new THREE.Float32BufferAttribute(linfo, 3));
   lgeo.setAttribute('aWall', new THREE.Float32BufferAttribute(lwall, 3));
-  const lines = new THREE.LineSegments(lgeo, new THREE.ShaderMaterial({ uniforms, vertexShader: BUILD_VS, fragmentShader: LINE_FS, transparent: true }));
+  const lines = new THREE.LineSegments(lgeo, new THREE.ShaderMaterial({ uniforms, vertexShader: BUILD_VS, fragmentShader: LINE_FS, defines: { LINES: 1 }, transparent: true }));
   lines.frustumCulled = false;
 
   const { box } = col;
@@ -545,13 +575,14 @@ export function createCityMeshes(col) {
     uniforms: { ...uniforms, uBox: { value: new THREE.Vector4(box.minX, box.maxX, box.minZ, box.maxZ) } },
     vertexShader: GROUND_VS, fragmentShader: GROUND_FS,
   }));
+  ground.renderOrder = 2;
   ground.position.set((box.minX + box.maxX) / 2, -0.02, (box.minZ + box.maxZ) / 2);
 
   const sky = new THREE.Mesh(new THREE.SphereGeometry(2500, 24, 16), new THREE.ShaderMaterial({
-    uniforms, vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false, depthTest: false,
+    uniforms, vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false,
   }));
   sky.frustumCulled = false;
-  sky.renderOrder = -1;
+  sky.renderOrder = 3;
 
-  return { mesh, lines, ground, sky };
+  return { depth, mesh, lines, ground, sky };
 }
