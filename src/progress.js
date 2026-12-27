@@ -1,5 +1,6 @@
 // 成長と難易度の計算だけを置く(画面に依存しないので node で確かめられる → tools/check.mjs)
-export const FINAL_WAVE = 100;
+export const FINAL_WAVE = 100; // 1つの街の波の数。波は街をまたいで通算で数え、強さもそのまま上がり続ける
+export const stageWave = (wave) => (wave < 1 ? 0 : ((wave - 1) % FINAL_WAVE) + 1); // 通算の波 → その街での波
 
 // 波を制圧したときのポイント。10波ごとに1ずつ増える(1〜10波=1, 11〜20波=2 …)
 export const wavePoints = (wave) => 1 + Math.floor((wave - 1) / 10);
@@ -74,8 +75,8 @@ export function enemyStats(w) {
   };
 }
 
-// 街のリアルさ 0(線画)..1(実景)
-export const realism = (wave, endless) => (endless ? 1 : Math.min(1, Math.max(0, (wave - 1) / (FINAL_WAVE - 1))));
+// 街のリアルさ 0(線画)..1(実景)。街ごとに線画から始まる
+export const realism = (wave, endless) => (endless ? 1 : Math.max(0, (stageWave(wave) - 1) / (FINAL_WAVE - 1)));
 
 // ---------------------------------------------------------------
 // 地球外生命体「タナトス」の種類。hp・speed・damage・interval は enemyStats に掛ける倍率

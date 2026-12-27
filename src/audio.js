@@ -175,3 +175,26 @@ export function sfxRadio() {
   burst(2200, 2, 0.08, 0.12);
   tone('sine', 1100, 1090, 0.05, 0.08, 0.12);
 }
+
+// 地下鉄: こもった走行音とレールの継ぎ目。最後は遅くなって止まる
+export function sfxTrain(sec) {
+  if (!ctx) return;
+  const t = ctx.currentTime, s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  s.buffer = noise; s.loop = true;
+  f.type = 'lowpass';
+  f.frequency.setValueAtTime(120, t);
+  f.frequency.linearRampToValueAtTime(420, t + sec * 0.3);
+  f.frequency.setValueAtTime(420, t + sec * 0.7);
+  f.frequency.linearRampToValueAtTime(90, t + sec);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(0.45, t + sec * 0.25);
+  g.gain.setValueAtTime(0.45, t + sec * 0.75);
+  g.gain.linearRampToValueAtTime(0.0001, t + sec);
+  s.connect(f).connect(g).connect(out);
+  s.start(t); s.stop(t + sec);
+  for (let k = 0.6, gap = 1.1; k < sec - 0.5; k += gap) {
+    gap = k < sec * 0.3 ? Math.max(0.55, gap * 0.85) : k > sec * 0.7 ? gap * 1.25 : gap;
+    for (const d of [0, 0.13]) tone('triangle', 110, 55, 0.22, 0.09, k + d);
+  }
+  tone('sine', 880, 878, 0.08, 0.5, sec); tone('sine', 660, 658, 0.08, 0.8, sec + 0.35); // 到着の合図
+}

@@ -1,8 +1,11 @@
 // 成長と難易度の自己検査: npm test
 import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { createCollision } from '../src/city.js';
 import { createFlow, steer, takeToken } from '../src/ai.js';
 import { createQuadtree } from '../src/quadtree.js';
-import { SKILLS, FINAL_WAVE, wavePoints, canBuy, unlocked, newLevels, playerStats, enemyStats, realism, roster, TYPES, BOSS_EVERY } from '../src/progress.js';
+import { STAGES } from '../src/stages.js';
+import { SKILLS, FINAL_WAVE, stageWave, wavePoints, canBuy, unlocked, newLevels, playerStats, enemyStats, realism, roster, TYPES, BOSS_EVERY } from '../src/progress.js';
 
 const total = SKILLS.reduce((s, k) => s + k.max * k.cost, 0);
 let earned = 0;
@@ -21,13 +24,23 @@ const max = playerStats(Object.fromEntries(SKILLS.map((s) => [s.id, s.max])));
 const base = playerStats(newLevels());
 for (const v of Object.values(max)) assert(v > 0);
 assert.equal(enemyStats(1).count, 6); assert.equal(enemyStats(1).hp, 90); assert.equal(enemyStats(1).damage, 9);
-for (let w = 1; w < 300; w++) {
+for (let w = 1; w < FINAL_WAVE * STAGES.length; w++) {
   const a = enemyStats(w), b = enemyStats(w + 1);
   assert(b.hp > a.hp && b.damage > a.damage && b.count >= a.count && b.count <= 40, `第${w}波から弱くならない`);
 }
 const f = enemyStats(FINAL_WAVE);
 assert(max.maxHp / f.damage > 15, '第100波でも15発は耐える');
 assert(realism(1) === 0 && realism(100) === 1 && realism(1, true) === 1);
+// 街は100波ごとに替わり、線画に戻る。強さは戻らない(上の「弱くならない」が街の境目も通る)
+assert(stageWave(0) === 0 && stageWave(100) === 100 && stageWave(101) === 1 && stageWave(400) === 100 && realism(101) === 0 && realism(200) === 1);
+for (const [i, s] of STAGES.entries()) {
+  assert(s.signs.length === 16 && s.walls.length === 5 && s.story[1] && s.story[FINAL_WAVE] && s.clear, `${s.name} の設定が足りない`);
+  assert(!i || s.route.lines.length === 1 + s.route.lines.filter((l) => l.at).length, `${s.name} の路線図`);
+  for (const w in s.story) assert(+w >= 1 && +w <= FINAL_WAVE);
+  const c = createCollision(JSON.parse(readFileSync(new URL(`../public/${s.id}.json`, import.meta.url))));
+  assert(c.buildings.length > 500, `${s.name} の街データが少ない`);
+  assert(!s.brick || c.buildings.some(({ p }) => { let x = 0, z = 0; for (let k = 0; k < p.length; k += 2) { x += p[k]; z += p[k + 1]; } return Math.hypot(x * 2 / p.length - s.brick[0], z * 2 / p.length - s.brick[1]) < s.brick[2]; }), `${s.name} の赤れんがの建物がない`);
+}
 for (let w = 1; w <= 200; w++) {
   const r = roster(w);
   assert.equal(r.length, enemyStats(w).count);

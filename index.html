@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TOKYO SCAN OPS — 新宿</title>
+<title>TOKYO SCAN OPS</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #010407; color: #7fe9ff;
@@ -77,6 +77,20 @@
   #droid g { fill: #06222b; stroke: #00c8ff; stroke-width: 1.5; stroke-linejoin: round; }
   #droid g.on { fill: #0b6b82; stroke: #b8f6ff; }
   #skclose { margin-bottom: auto; }
+  #places { background: #010407; }
+  #ride { background: #07090b; --line: #888; }
+  #ride h1 { border-bottom: 8px solid var(--line); padding: 0 32px 10px; margin-top: 28px; }
+  #window { position: relative; width: min(900px, 86vw); height: 36vh; overflow: hidden; border: 14px solid #2b3034; border-radius: 26px; background: #020304; }
+  #window .tunnel { position: absolute; inset: 0 -600px 0 0; animation: tunnel .55s linear infinite; background:
+    linear-gradient(#0000 62%, #15191c 62% 66%, #0000 66%), repeating-linear-gradient(90deg, #0000 0 470px, #ffe9b0 480px 540px, #0000 550px 600px) 0 24% / 100% 7px no-repeat, repeating-linear-gradient(90deg, #0b0e10 0 290px, #191e22 290px 300px); }
+  #window .platform { position: absolute; inset: 0; transform: translateX(100%); background: linear-gradient(#0000 40%, var(--line) 40% 50%, #0000 50%), repeating-linear-gradient(90deg, #0002 0 2px, #0000 2px 44px), repeating-linear-gradient(#0002 0 2px, #0000 2px 24px), #d9dcd8; }
+  #ride.arrived .tunnel { animation: none; }
+  #ride.arrived .platform { transform: none; transition: transform 1.6s cubic-bezier(.1, .7, .2, 1); }
+  #ridemap { display: flex; align-items: center; margin: 14px 0 28px; }
+  #ridemap b { color: #fff; font-weight: normal; padding: 0 12px; }
+  #ridemap i { width: 130px; height: 8px; }
+  @keyframes tunnel { to { transform: translateX(-600px); } }
+  @media (prefers-reduced-motion: reduce) { #window .tunnel { animation: none; } #ride.arrived .platform { transition: none; } }
   .attitle .hud:not(#credit) { display: none !important; }
   .hidden { display: none !important; }
   @keyframes blink { 50% { opacity: 0; } }
@@ -85,7 +99,7 @@
 <body>
 <canvas id="view"></canvas>
 
-<div class="hud" id="topinfo">新宿監視網 / SECTOR 160-ST / 都市復元率 <span id="real">0</span>%</div>
+<div class="hud" id="topinfo"><span id="place"></span> / 都市復元率 <span id="real">0</span>%</div>
 <div class="hud" id="stats">
   機体耐久 <b id="hp">100</b><div id="hpbar"><i></i></div>
   ウェーブ <b id="wave">-</b>　スコア <b id="score">0</b><br>
@@ -106,8 +120,8 @@
 <div class="hud" id="credit">3D都市モデル: 国土交通省 Project PLATEAU</div>
 
 <div class="screen menu" id="title">
-  <h1>TOKYO SCAN OPS — 新宿</h1>
-  <h2>消えた新宿で、正体不明の熱源を迎え撃て</h2>
+  <h1>TOKYO SCAN OPS</h1>
+  <h2>消えた東京で、正体不明の熱源を迎え撃て</h2>
   <table>
     <tr><td>マウス</td><td>視点</td></tr>
     <tr><td>W A S D</td><td>移動</td></tr>
@@ -121,7 +135,7 @@
   </table>
   <div class="blink" id="titlehint">データ読込中…</div>
   <div class="modes hidden" id="modes"><button type="button" id="normal">作戦開始</button><button type="button" id="endless" disabled></button></div>
-  <div class="note">新宿駅周辺 1320 棟 / 3D都市モデル: 国土交通省 Project PLATEAU</div>
+  <div class="note">新宿 → 渋谷 → 秋葉原 → 東京駅 / 3D都市モデル: 国土交通省 Project PLATEAU</div>
 </div>
 <div class="screen hidden" id="pause">
   <h1>一時停止</h1>
@@ -146,11 +160,24 @@
 </div>
 <div class="screen menu hidden" id="clear">
   <h1>作戦完了</h1>
-  <h2>新宿は人の街に戻った</h2>
-  <p>しかし軌道上に、次のタナトスの群れが見つかった。</p>
+  <h2 id="clearname"></h2>
+  <p id="cleartext"></p>
   <table><tr><td>スコア</td><td id="clearscore">0</td></tr></table>
   <p>エンドレスモードが解放されました</p>
-  <div class="modes"><button type="button" id="goendless">エンドレスに出撃</button><button type="button" id="cleartitle">タイトルへ</button></div>
+  <div class="modes"><button type="button" id="gonext"></button><button type="button" id="goendless">エンドレスに出撃</button><button type="button" id="cleartitle">タイトルへ</button></div>
+</div>
+<div class="screen menu hidden" id="places">
+  <h1>エンドレス</h1>
+  <h2 id="placehint" role="status"></h2>
+  <div class="modes" id="placelist"></div>
+  <div class="note"><button type="button" id="placeback">戻る</button></div>
+</div>
+<div class="screen menu hidden" id="ride">
+  <div id="window" aria-hidden="true"><div class="tunnel"></div><div class="platform"></div></div>
+  <h1 id="ridenext" role="status"></h1>
+  <p id="rideline"></p>
+  <div id="ridemap"></div>
+  <button type="button" id="rideout" class="hidden"></button>
 </div>
 <div class="screen menu hidden" id="over">
   <h1>信号途絶</h1>

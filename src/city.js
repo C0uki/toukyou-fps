@@ -149,6 +149,10 @@ export const uniforms = {
   uReal: { value: 0 }, // 街のリアルさ 0(線画)..1(実景)
   uShade: { value: null }, // 地面の影(R)と建物からの近さ(G)
   uSigns: { value: null }, // 看板の文字
+  uWalls: { value: Array.from({ length: 5 }, () => new THREE.Vector3()) }, // 街ごとの外壁の色
+  uTower: { value: new THREE.Vector3() }, // 高層の色
+  uSignK: { value: new THREE.Vector2() }, // 看板が並ぶ階数, 看板のない間口の割合
+  uBrick: { value: new THREE.Vector3() }, // 赤れんがの建物の中心x, 中心z, 半径(0=なし)
   uArea: { value: new THREE.Vector4() }, // uShade が覆う範囲 minX, minZ, 幅, 奥行き
 };
 
@@ -227,6 +231,8 @@ const BUILD_VS = /* glsl */ `
 ${COMMON}
 attribute vec3 aInfo; // 建物の中心x, 中心z, 高さ
 attribute vec3 aWall; // 壁に沿った位置(m), 壁の長さ(屋上は0), 建物ごとの乱数
+uniform vec3 uBrick;
+flat varying float vBrick;
 varying float vU; // 壁に沿った位置
 flat varying vec3 vB; // 高さ, 壁の長さ, 乱数
 varying vec3 vW;
@@ -238,6 +244,7 @@ void main() {
   vec3 p = position;
   p.y *= vRise;
   vTop = aInfo.z * vRise;
+  vBrick = step(distance(aInfo.xy, uBrick.xy), uBrick.z);
   vU = aWall.x;
   vB = vec3(aInfo.z, aWall.yz);
   vec4 w = modelMatrix * vec4(p, 1.0);
@@ -255,6 +262,10 @@ void main() {
 const BUILD_FS = /* glsl */ `
 ${COMMON}
 uniform sampler2D uSigns;
+uniform vec3 uWalls[5];
+uniform vec3 uTower;
+uniform vec2 uSignK;
+flat varying float vBrick;
 varying float vU; // 壁に沿った位置
 flat varying vec3 vB; // 高さ, 壁の長さ, 乱数
 varying vec3 vW;
@@ -271,8 +282,9 @@ vec3 facade(float real, vec3 N, vec3 V, vec2 cell, vec2 fw, vec4 sign) {
   float light = (0.10 + 0.42 * day) + max(dot(N, SUN), 0.0) * 0.62 * day;
   // 外壁の色: タイル・コンクリート・れんが。高層は冷たい灰色
   float k = hash1(seed * 91.7);
-  vec3 wall = k < 0.3 ? vec3(0.72, 0.69, 0.63) : k < 0.55 ? vec3(0.60, 0.61, 0.62) : k < 0.75 ? vec3(0.80, 0.79, 0.76) : k < 0.9 ? vec3(0.52, 0.42, 0.35) : vec3(0.38, 0.40, 0.43);
-  wall = mix(wall, vec3(0.50, 0.55, 0.60) * (0.8 + 0.4 * hash1(seed * 37.0)), tower * 0.8);
+  vec3 wall = k < 0.3 ? uWalls[0] : k < 0.55 ? uWalls[1] : k < 0.75 ? uWalls[2] : k < 0.9 ? uWalls[3] : uWalls[4];
+  wall = mix(wall, uTower * (0.8 + 0.4 * hash1(seed * 37.0)), tower * 0.8);
+  if (vBrick > 0.5) wall = mix(vec3(0.56, 0.23, 0.17), vec3(0.85, 0.82, 0.76), step(fract(y / 5.6), 0.09)); // 赤れんがに白い石の帯
   float mat = smoothstep(0.12, 0.45, real), fine = smoothstep(0.45, 0.85, real);
 
   if (vB.y <= 0.0) { // 屋上
@@ -290,7 +302,7 @@ vec3 facade(float real, vec3 N, vec3 V, vec2 cell, vec2 fw, vec4 sign) {
   // 窓
   vec2 duty = tower > 0.5 ? vec2(0.92, 0.74) : vec2(0.5 + 0.3 * hash1(seed * 13.0), 0.46 + 0.1 * hash1(seed * 7.0));
   float win = stripe(cell.x, duty.x, fw.x) * stripe(cell.y, duty.y, fw.y);
-  win *= step(1.0, cell.y) * (1.0 - smoothstep(vB.x - 1.6, vB.x - 1.4, y));
+  win *= step(1.0 - vBrick, cell.y) * (1.0 - smoothstep(vB.x - 1.6, vB.x - 1.4, y));
   vec3 R = reflect(-V, N);
   float fres = 0.22 + 0.7 * pow(1.0 - max(dot(N, V), 0.0), 4.0);
   if (win > 0.0) {
@@ -310,7 +322,7 @@ vec3 facade(float real, vec3 N, vec3 V, vec2 cell, vec2 fw, vec4 sign) {
   }
 
   // 1階の店と看板(低めの建物)
-  float shop = smoothstep(0.3, 0.6, real) * (1.0 - tower);
+  float shop = smoothstep(0.3, 0.6, real) * (1.0 - tower) * (1.0 - vBrick);
   if (y < 3.3) {
     float sid = floor(u / 6.0) + floor(seed * 997.0);
     float fx = fract(u / 6.0);
@@ -323,7 +335,7 @@ vec3 facade(float real, vec3 N, vec3 V, vec2 cell, vec2 fw, vec4 sign) {
     inside = mix(inside, skyCol(vec3(R.x, abs(R.y) + 0.05, R.z)), fres * 0.6);
     inside *= 1.0 - 0.8 * (1.0 - stripe(u / 1.5, 0.96, fw.x * 2.0));
     c = mix(c, mix(wall * light * 0.55, inside * mix(1.0, 0.55, day), open), shop);
-  } else if (y < 4.5) {
+  } else if (sign.a > 0.0) {
     c = mix(c, sign.rgb * mix(1.05, 0.9, day), shop * sign.a);
   }
   return c;
@@ -336,19 +348,20 @@ void main() {
   if (dot(N, V) < 0.0) N = -N;
   float len = max(vB.y, 0.01), seed = vB.z;
   float bay = vB.x > 60.0 ? 1.8 : 2.2 + 1.8 * hash1(seed * 5.0);
-  float floorH = vB.x > 60.0 ? 4.0 : 3.3;
+  float floorH = vB.x > 60.0 ? 4.0 : vBrick > 0.5 ? 5.6 : 3.3;
   vec2 cell = vec2(vU / len * max(1.0, floor(len / bay)), vW.y / floorH);
   vec2 fw = fwidth(cell);
-  // 看板: 6m ごとに 16 種類から1つ選ぶ。看板のある高さだけ
+  // 看板: 6m ごとに 16 種類から1つ選ぶ。看板のある高さだけ。階ごとに上へ重ねる
   vec2 g = vec2(0.25 / 6.0, 0.25 / 1.2);
   vec2 gx = vec2(dFdx(vU), dFdx(vW.y)) * g, gy = vec2(dFdy(vU), dFdy(vW.y)) * g;
   vec4 sign = vec4(0.0);
-  if (uReal > 0.0 && vW.y >= 3.3 && vW.y < 4.5) {
+  float row = floor(vW.y / 3.3) - 1.0, sy = vW.y - 3.3 * (row + 1.0);
+  if (uReal > 0.0 && row >= 0.0 && row < uSignK.x && sy < 1.2 && (row < 1.0 || vW.y - sy + 1.6 < vB.x)) {
     float sid = floor(vU / 6.0);
-    float pick = floor(hash1(sid + floor(seed * 997.0) + 0.25) * 16.0);
-    vec2 suv = vec2(fract(vU / 6.0), clamp((vW.y - 3.3) / 1.2, 0.02, 0.98));
+    float pick = floor(hash1(sid + floor(seed * 997.0) + 0.25 + row * 17.0) * 16.0);
+    vec2 suv = vec2(fract(vU / 6.0), clamp(sy / 1.2, 0.02, 0.98));
     sign = textureGrad(uSigns, (vec2(mod(pick, 4.0), floor(pick / 4.0)) + suv) * 0.25, gx, gy);
-    sign.a = step(0.03, suv.x) * step(suv.x, 0.97) * step(0.25, hash1(sid + seed * 31.0)) * step(6.0 * (sid + 1.0), len + 0.01);
+    sign.a = step(0.03, suv.x) * step(suv.x, 0.97) * step(uSignK.y + row * 0.11, hash1(sid + seed * 31.0 + row * 5.0)) * step(6.0 * (sid + 1.0), len + 0.01);
   }
 
   vec3 c = vec3(0.004, 0.008, 0.012);
@@ -488,9 +501,8 @@ function shadeTexture({ box, buildings }) {
   return t;
 }
 
-// 看板 16 種。実在の店名は使わず、業種の言葉だけにする
-function signTexture() {
-  const words = ['喫茶', '居酒屋', '薬局', 'カラオケ', 'ラーメン', '焼肉', '書店', '純喫茶', '不動産', '歯科', '寿司', '麻雀', '中華料理', 'ホテル', '質屋', '電器'];
+// 看板 16 種。言葉は街ごとに変える(stages.js)
+function signTexture(words) {
   const cols = ['#b3202a', '#12315f', '#f2efe6', '#0f6b4f', '#e8b51e', '#1b1b1f', '#e06a1b', '#5a2a6e'];
   const c = document.createElement('canvas');
   c.width = 2048; c.height = 512;
@@ -508,7 +520,7 @@ function signTexture() {
   return t;
 }
 
-export function createCityMeshes(col) {
+export function createCityMeshes(col, stage) {
   const pos = [], info = [], wall = [], lpos = [], linfo = [], lwall = [];
   const contour = [];
   for (const { h, p } of col.buildings) {
@@ -566,8 +578,13 @@ export function createCityMeshes(col) {
 
   const { box } = col;
   uniforms.uArea.value.set(box.minX, box.minZ, box.maxX - box.minX, box.maxZ - box.minZ);
+  uniforms.uShade.value?.dispose(); uniforms.uSigns.value?.dispose(); // 前の街の絵
   uniforms.uShade.value = shadeTexture(col);
-  uniforms.uSigns.value = signTexture();
+  uniforms.uSigns.value = signTexture(stage.signs);
+  stage.walls.forEach((c, i) => uniforms.uWalls.value[i].fromArray(c));
+  uniforms.uTower.value.fromArray(stage.tower);
+  uniforms.uSignK.value.set(stage.signRows, stage.signGap);
+  uniforms.uBrick.value.fromArray(stage.brick ?? [0, 0, 0]); // 先頭の3つだけ使う
   const W = box.maxX - box.minX + 1600, D = box.maxZ - box.minZ + 1600;
   const ggeo = new THREE.PlaneGeometry(W, D);
   ggeo.rotateX(-Math.PI / 2);

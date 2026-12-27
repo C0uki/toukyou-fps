@@ -1,14 +1,14 @@
-// TOKYO SCAN OPS — 新宿 : ゲーム本体
+// TOKYO SCAN OPS : ゲーム本体
 import * as THREE from 'three';
 import { createCollision, createCityMeshes, uniforms } from './city.js';
 import { createBullets } from './bullets.js';
 import { createQuadtree } from './quadtree.js';
 import { createAlien } from './aliens.js';
-import { STORY, ENDLESS_STORY } from './story.js';
+import { STAGES, ENDLESS_STORY } from './stages.js';
 import { createArm, MUZZLE } from './arm.js';
-import { FINAL_WAVE, EFFECTS, SKILLS, newLevels, wavePoints, unlocked, canBuy, statLevel, playerStats, enemyStats, realism, TYPES, roster } from './progress.js';
+import { FINAL_WAVE, stageWave, EFFECTS, SKILLS, newLevels, wavePoints, unlocked, canBuy, statLevel, playerStats, enemyStats, realism, TYPES, roster } from './progress.js';
 import { createFlow, steer, takeToken } from './ai.js';
-import { initAudio, sfxShot, sfxEnemyShot, sfxHurt, sfxHit, sfxScan, sfxReload, sfxEmpty, sfxCry, sfxBlast, sfxRadio } from './audio.js';
+import { initAudio, sfxShot, sfxEnemyShot, sfxHurt, sfxHit, sfxScan, sfxReload, sfxEmpty, sfxCry, sfxBlast, sfxRadio, sfxTrain } from './audio.js';
 
 // ---------------------------------------------------------------
 // 定数
@@ -22,6 +22,9 @@ const WAVE_HEAL = 0.25; // 波を制圧したときの回復量(最大耐久に�
 const INTRO = 7.5; // 起動演出の長さ(秒)。終わったら第1波
 const MAX_ENEMIES = 40;
 const FLOW_RATE = 120000; // 道案内の地図を1秒に調べるマス数(1枚あたり)。1周に1秒弱かかる
+
+const RIDE = 9; // 地下鉄に乗っている長さ(秒)
+const MS = 0.5; // ミニマップ 1m あたりのピクセル
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,35 +50,61 @@ addEventListener('resize', () => {
 // ---------------------------------------------------------------
 // 街データの読み込み
 // ---------------------------------------------------------------
-const data = await (await fetch(import.meta.env.BASE_URL + 'shinjuku.json')).json();
-const city = createCollision(data);
-const { depth: cityDepth, mesh: cityMesh, lines: cityLines, ground, sky } = createCityMeshes(city);
-scene.add(cityDepth, cityMesh, ground, sky, cityLines);
+// 街ごとに作り直すもの
+let stageNo = -1, city, cityParts, SPAWN, mapImg;
+let reach, RW, RH; // 歩いて行ける場所
+let tree; // 敵の位置。弾の近くにいる敵だけを取り出す
+let flow, flowBig; // 道案内は体の太さで2枚
+const cityData = []; // 読み込んだ街データ。もう一度その街へ行くときに使う
+async function fetchCity(i) {
+  if (cityData[i]) return;
+  const res = await fetch(`${import.meta.env.BASE_URL}${STAGES[i].id}.json`);
+  if (!res.ok) throw new Error(`街データ ${res.status}`);
+  cityData[i] = await res.json();
+}
 
-// 西口付近で、どの建物の中でもなく壁から2m以上離れた地点を探す
-function findSpawn() {
+// 街を組み立てて、前の街と入れ替える(先に fetchCity を済ませておくこと)
+function buildCity(i) {
+  if (i === stageNo) return;
+  stageNo = i;
+  for (const o of cityParts ? Object.values(cityParts) : []) { scene.remove(o); o.geometry.dispose(); o.material.dispose(); }
+  city = createCollision(cityData[i]);
+  cityParts = createCityMeshes(city, STAGES[i]);
+  scene.add(...Object.values(cityParts));
+  SPAWN = findSpawn(STAGES[i].spawn);
+  uniforms.uOrigin.value.set(SPAWN.x, 0, SPAWN.z);
+  markReachable();
+  tree = createQuadtree(city.box);
+  flow = createFlow(city.box, city.blocked, 0.6); flowBig = createFlow(city.box, city.blocked, 1.5);
+  mapImg = drawMap();
+  $('place').textContent = `${STAGES[i].name}監視網 / SECTOR ${STAGES[i].code}-ST`;
+}
+
+// (sx, sz) の近くで、どの建物の中でもなく壁から2m以上離れた地点を探し、一番見通しのよい方向を向く
+function findSpawn([sx, sz]) {
+  const at = clearSpot(sx, sz);
+  for (let k = 0, best = -1; k < 16; k++) {
+    const yaw = (k * Math.PI) / 8;
+    const t = city.segBlock(at.x, EYE, at.z, at.x - Math.sin(yaw) * 400, EYE, at.z - Math.cos(yaw) * 400);
+    if (t > best) { best = t; at.yaw = yaw; }
+  }
+  return at;
+}
+function clearSpot(sx, sz) {
   for (let r = 0; r < 200; r += 2)
     for (let a = 0; a < Math.PI * 2; a += 0.3) {
-      const x = -120 + Math.cos(a) * r, z = Math.sin(a) * r;
+      const x = sx + Math.cos(a) * r, z = sz + Math.sin(a) * r;
       if (!city.blocked(x, z, 2)) return { x, z };
     }
-  return { x: -120, z: 0 };
+  return { x: sx, z: sz };
 }
-const SPAWN = findSpawn();
-// 開始時は一番見通しのよい方向を向く
-SPAWN.yaw = 0;
-for (let k = 0, best = -1; k < 16; k++) {
-  const yaw = (k * Math.PI) / 8;
-  const t = city.segBlock(SPAWN.x, EYE, SPAWN.z, SPAWN.x - Math.sin(yaw) * 400, EYE, SPAWN.z - Math.cos(yaw) * 400);
-  if (t > best) { best = t; SPAWN.yaw = yaw; }
-}
-uniforms.uOrigin.value.set(SPAWN.x, 0, SPAWN.z);
 
 // スポーン地点から歩いて行ける場所(1m格子の塗りつぶし)。囲まれた中庭などに敵を出さないため
 // 0=未調査 1=行ける 2=行けない
-const RG = 1, RW = Math.ceil((city.box.maxX - city.box.minX) / RG), RH = Math.ceil((city.box.maxZ - city.box.minZ) / RG);
-const reach = new Uint8Array(RW * RH);
-{
+const RG = 1;
+function markReachable() {
+  RW = Math.ceil((city.box.maxX - city.box.minX) / RG); RH = Math.ceil((city.box.maxZ - city.box.minZ) / RG);
+  reach = new Uint8Array(RW * RH);
   const q = new Int32Array(RW * RH);
   let qh = 0, qt = 0;
   const s0 = Math.floor((SPAWN.x - city.box.minX) / RG) + Math.floor((SPAWN.z - city.box.minZ) / RG) * RW;
@@ -101,7 +130,6 @@ function reachable(x, z) {
 // 弾と火花。決まった数の枠を使い回す
 // ---------------------------------------------------------------
 const bullets = createBullets(scene);
-const tree = createQuadtree(city.box); // 敵の位置。弾の近くにいる敵だけを取り出す
 const near = [];
 const REACH = Math.max(...Object.values(TYPES).flatMap((t) => t.hits.map((h) => Math.hypot(h[0], h[2]) + h[3]))); // 敵の中心から当たり球の端まで
 const MY_SHOT = { mine: true, speed: 240, size: 0.13, trail: 7, color: [0.1, 0.95, 0.85] };
@@ -168,14 +196,21 @@ try { cleared = localStorage.getItem('tso.cleared') === '1'; } catch { /* 保存
 
 function resetGame() {
   levels = newLevels(); st = playerStats(levels); game.points = 0;
+  game.wave = 0; game.score = 0; seen.clear();
+  deploy();
+}
+
+// 今の街の開始地点に立つ。波・スコア・スキルはそのまま
+function deploy() {
+  game.intro = 0;
   player.x = SPAWN.x; player.z = SPAWN.z; player.y = 0; player.vy = 0;
   player.yaw = SPAWN.yaw;
   player.pitch = 0; player.hp = st.maxHp; player.ammo = st.mag; player.reloadT = 0; player.fireT = 0; player.recoil = 0; player.recoilPitch = 0;
-  game.wave = 0; game.score = 0; game.scanCd = 0; game.scanR = -1; game.dmgT = 0; game.hitT = 0;
+  game.scanCd = 0; game.scanR = -1; game.dmgT = 0; game.hitT = 0;
   game.waveT = 1; // 起動演出が終わってから(updateEnemies が動き出してから)1秒後に第1波
   for (const e of enemies) { e.active = false; e.dying = 0; e.group.visible = false; }
   bullets.clear(); clearNumbers();
-  story.length = 0; game.storyT = 0; seen.clear(); boss = null;
+  story.length = 0; game.storyT = 0; boss = null;
   uniforms.uScanA.value = 0;
 }
 
@@ -207,8 +242,9 @@ function startWave() {
     if (e.t.boss) boss = e;
     made++;
   }
-  showMsg(`${!game.endless && game.wave === FINAL_WAVE ? '最終波' : `第${game.wave}波`}　${game.wave < 10 && !game.endless ? '熱源' : 'タナトス'} ${made} 体 接近`);
-  const line = (game.endless ? ENDLESS_STORY : STORY)[game.wave];
+  const here = game.endless ? game.wave : stageWave(game.wave);
+  showMsg(`${!game.endless && here === FINAL_WAVE ? '最終波' : `第${here}波`}　${game.wave < 10 && !game.endless ? '熱源' : 'タナトス'} ${made} 体 接近`);
+  const line = (game.endless ? ENDLESS_STORY : STAGES[stageNo].story)[here];
   if (line) say(line);
   for (const k of new Set(list)) {
     if (seen.has(k)) continue;
@@ -289,15 +325,83 @@ addEventListener('mouseup', (ev) => { if (ev.button === 0) game.shooting = false
 function start(endless) {
   initAudio();
   game.endless = endless;
-  game.intro = 0;
+  if (!endless) buildCity(0); // 倒れたら最初の街から。エンドレスは選んだ街で続ける
   resetGame();
   real = realism(1, endless);
+  goOut();
+}
+function goOut() {
   document.body.classList.remove('attitle');
-  for (const id of ['title', 'over', 'clear']) $(id).classList.add('hidden');
+  for (const id of ['title', 'over', 'clear', 'ride', 'places']) $(id).classList.add('hidden');
   game.state = 'playing';
   lock();
 }
+
+// エンドレスの場所選び。タイトルとクリア画面の上に重ねて出す
+function openPlaces() {
+  $('placehint').textContent = '出撃する街を選べ';
+  $('places').classList.remove('hidden');
+  $('placelist').children[stageNo].focus();
+}
+STAGES.forEach((s, i) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = s.name;
+  b.addEventListener('click', () => endlessAt(i));
+  $('placelist').append(b);
+});
+$('placeback').addEventListener('click', () => $('places').classList.add('hidden'));
+async function endlessAt(i) {
+  const buttons = $('places').querySelectorAll('button');
+  for (const b of buttons) b.disabled = true; // 読み込み中の二重押しを防ぐ
+  $('placehint').textContent = `${STAGES[i].name}を読込中…`;
+  try {
+    await Promise.all([fetchCity(i), wait(0.05)]); // 組み立てで止まる前に文字を出す
+    buildCity(i);
+    start(true);
+  } catch {
+    $('placehint').textContent = `${STAGES[i].name}を読み込めませんでした。もう一度選んでください`;
+  } finally {
+    for (const b of buttons) b.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------
+// 地下鉄での移動。乗っている間に次の街を読み込んで組み立てる
+// ---------------------------------------------------------------
+const wait = (s) => new Promise((ok) => setTimeout(ok, s * 1000));
+async function ride() {
+  const next = stageNo + 1, { route } = STAGES[next];
+  game.state = 'ride';
+  $('clear').classList.add('hidden');
+  $('ride').classList.remove('hidden', 'arrived');
+  $('ride').style.setProperty('--line', route.lines[0].color);
+  $('ridenext').textContent = `次は ${route.to}`;
+  $('rideline').textContent = route.lines.map((l) => (l.at ? `${l.at}で${l.name}に乗り換え` : l.name)).join(' → ');
+  // 路線図: 出発駅 → (乗り換え) → 到着駅
+  const stops = [route.from, ...route.lines.flatMap((l) => l.at ?? []), route.to];
+  $('ridemap').innerHTML = stops.map((name, i) => `${i ? `<i style="background:${route.lines[i - 1].color}"></i>` : ''}<b>${name}</b>`).join('');
+  $('rideout').classList.add('hidden');
+  sfxTrain(RIDE);
+  try {
+    await Promise.all([wait(0.5).then(() => fetchCity(next)).then(() => buildCity(next)), wait(RIDE)]);
+  } catch {
+    $('ridenext').textContent = '次の街を読み込めませんでした';
+    $('rideout').textContent = 'もう一度読み込む';
+    $('rideout').onclick = ride;
+    $('rideout').classList.remove('hidden');
+    return;
+  }
+  $('ride').style.setProperty('--line', route.lines.at(-1).color);
+  $('ride').classList.add('arrived');
+  $('ridenext').textContent = route.to;
+  $('rideout').textContent = '地上へ出る';
+  $('rideout').onclick = () => { deploy(); real = 0; goOut(); };
+  $('rideout').classList.remove('hidden');
+  $('rideout').focus();
+}
 function toTitle() {
+  buildCity(0);
   resetGame();
   for (const id of ['over', 'clear']) $(id).classList.add('hidden');
   $('endless').disabled = !cleared;
@@ -306,17 +410,15 @@ function toTitle() {
   document.body.classList.add('attitle');
   game.state = 'title';
 }
-// ここに来た時点でデータ読込は済んでいる
-$('titlehint').classList.add('hidden');
-$('modes').classList.remove('hidden');
 $('normal').addEventListener('click', () => start(false));
-$('endless').addEventListener('click', () => start(true));
+$('endless').addEventListener('click', openPlaces);
 $('pause').addEventListener('click', () => { initAudio(); lock(); });
 // 撃ち合いの連打で結果画面がすぐ消えないように、出てから1秒は受け付けない
 const guarded = (fn) => () => { if (performance.now() >= game.overT) fn(); };
 $('retry').addEventListener('click', guarded(() => start(game.endless)));
 $('overtitle').addEventListener('click', guarded(toTitle));
-$('goendless').addEventListener('click', guarded(() => start(true)));
+$('gonext').addEventListener('click', guarded(ride));
+$('goendless').addEventListener('click', guarded(openPlaces));
 $('cleartitle').addEventListener('click', guarded(toTitle));
 
 // ---------------------------------------------------------------
@@ -637,8 +739,6 @@ function updatePlayer(dt) {
   arm.update(dt, armState);
 }
 
-// 道案内は体の太さで2枚
-const flow = createFlow(city.box, city.blocked, 0.6), flowBig = createFlow(city.box, city.blocked, 1.5);
 const flowFor = (e) => (e.t.rad >= 0.9 ? flowBig : flow);
 
 // プレイヤーまでまっすぐ歩けるか(視線は通っても、体が通らない隙間がある)
@@ -774,18 +874,24 @@ function updateEnemies(dt) {
   if (alive === 0) {
     if (game.waveT <= 0) { // 制圧した瞬間に1回だけ通る
       if (enemies.some((e) => e.dying > 0 && e.t.boss)) return; // 大型が崩れ落ちるのを見届ける
-      if (!game.endless && game.wave >= FINAL_WAVE) { clearGame(); return; }
       const got = wavePoints(game.wave);
-      game.waveT = 3; game.points += got;
+      game.points += got;
+      if (!game.endless && game.wave % FINAL_WAVE === 0) { clearCity(); return; }
+      game.waveT = 3;
       player.hp = Math.min(st.maxHp, player.hp + st.maxHp * WAVE_HEAL);
-      showMsg(`第${game.wave}波 制圧　スキルポイント +${got} [E]`);
+      showMsg(`第${game.endless ? game.wave : stageWave(game.wave)}波 制圧　スキルポイント +${got} [E]`);
     }
     game.waveT -= dt;
     if (game.waveT <= 0) startWave();
   }
 }
 
-function clearGame() {
+function clearCity() {
+  const { name, clear } = STAGES[stageNo], next = STAGES[stageNo + 1];
+  $('clearname').textContent = `${next ? name : '東京'}は人の街に戻った`;
+  $('cleartext').textContent = clear;
+  $('gonext').textContent = next ? `地下鉄で${next.name}へ` : '';
+  $('gonext').classList.toggle('hidden', !next);
   cleared = true;
   try { localStorage.setItem('tso.cleared', '1'); } catch { /* 保存不可 */ }
   game.state = 'clear'; game.shooting = false;
@@ -805,7 +911,7 @@ function damagePlayer(dmg, e) {
     game.state = 'dead';
     game.shooting = false;
     $('overscore').textContent = game.score;
-    $('overwave').textContent = game.endless ? `エンドレス 第${game.wave}波` : `第${game.wave}波 / ${FINAL_WAVE}`;
+    $('overwave').textContent = game.endless ? `エンドレス 第${game.wave}波` : `${STAGES[stageNo].name} 第${stageWave(game.wave)}波 / ${FINAL_WAVE}`;
     $('over').classList.remove('hidden');
     game.overT = performance.now() + 1000;
     document.exitPointerLock();
@@ -826,10 +932,10 @@ function updateScan(dt) {
 // ---------------------------------------------------------------
 // HUD とミニマップ
 // ---------------------------------------------------------------
-const MS = 0.5; // ミニマップ 1m あたりのピクセル
 const mini = $('mini').getContext('2d');
-const mapImg = document.createElement('canvas'); // 建物の上面図は最初に1回だけ描く
-{
+// 建物の上面図。街ごとに1回だけ描く
+function drawMap() {
+  const mapImg = document.createElement('canvas');
   const { box } = city;
   mapImg.width = (box.maxX - box.minX) * MS;
   mapImg.height = (box.maxZ - box.minZ) * MS;
@@ -846,6 +952,7 @@ const mapImg = document.createElement('canvas'); // 建物の上面図は最初�
     c.fill();
     c.stroke();
   }
+  return mapImg;
 }
 
 function drawMinimap() {
@@ -899,7 +1006,7 @@ function setStyle(el, prop, key, v) { if (last[key] !== v) { last[key] = v; el.s
 function updateHud(dt) {
   setText(hud.hp, 'hp', String(Math.ceil(player.hp)));
   setStyle(hud.hpbar, 'width', 'hpw', Math.round(player.hp / st.maxHp * 100) + '%');
-  setText(hud.wave, 'wave', game.wave ? (game.endless ? `∞ ${game.wave}` : `${game.wave} / ${FINAL_WAVE}`) : '待機');
+  setText(hud.wave, 'wave', game.wave ? (game.endless ? `∞ ${game.wave}` : `${stageWave(game.wave)} / ${FINAL_WAVE}`) : '待機');
   setText(hud.points, 'pts', String(game.points));
   setText(hud.real, 'real', String(Math.round(real * 100)));
   setText(hud.magmax, 'mm', String(st.mag));
@@ -933,6 +1040,10 @@ function updateHud(dt) {
 // ---------------------------------------------------------------
 // メインループ
 // ---------------------------------------------------------------
+await fetchCity(0);
+toTitle();
+$('titlehint').classList.add('hidden');
+$('modes').classList.remove('hidden');
 let prev = performance.now();
 let titleT = 0;
 renderer.setAnimationLoop((now) => {
@@ -948,7 +1059,7 @@ renderer.setAnimationLoop((now) => {
     camera.lookAt(SPAWN.x, 0, SPAWN.z);
   } else if (game.state === 'playing') {
     game.intro += dt;
-    real += (realism(game.wave, game.endless) - real) * Math.min(1, dt * 0.8);
+    if (game.intro > INTRO + 1.1) real += (realism(game.wave, game.endless) - real) * Math.min(1, dt * 0.8); // 着いた直後はまだ前の街の波なので待つ
     uniforms.uIntro.value = game.intro;
     updatePlayer(dt);
     const cells = Math.ceil(dt * FLOW_RATE);
@@ -961,6 +1072,7 @@ renderer.setAnimationLoop((now) => {
     updateNumbers(dt);
     updateHud(dt);
   }
+  if (game.state === 'ride') return; // 街は電車の画面に隠れている
   bullets.draw(renderer.domElement.height);
   uniforms.uReal.value = real;
   renderer.clear();
@@ -971,6 +1083,5 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-toTitle();
 // 自動テスト用の入口。vite build --mode test のときだけ残る
-if (import.meta.env.MODE === 'test') window.__g = { renderer, scene, camera, arm, uniforms, cityMesh, cityLines, ground, sky, game, player, enemies, lv: () => levels, startWave, start, bullets, enemyShoot, spawnEnemy, killEnemy, hurtEnemy, TYPES, toggleSkills, startScan, setReal: (v) => { real = v; }, getReal: () => real };
+if (import.meta.env.MODE === 'test') window.__g = { renderer, scene, camera, arm, uniforms, city: () => city, cityParts: () => cityParts, stage: () => stageNo, fetchCity, buildCity, deploy, clearCity, ride, game, player, enemies, lv: () => levels, startWave, start, bullets, enemyShoot, spawnEnemy, killEnemy, hurtEnemy, TYPES, toggleSkills, startScan, setReal: (v) => { real = v; }, getReal: () => real };
