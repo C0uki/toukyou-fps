@@ -520,14 +520,19 @@ function signTexture(words) {
   return t;
 }
 
-export function createCityMeshes(col, stage) {
-  const pos = [], info = [], wall = [], lpos = [], linfo = [], lwall = [];
+// 建物を TILE(m) 四方の区画ごとにまとめた頂点。画面に入る区画だけを描くため
+const TILE = 300;
+export function cityTiles(buildings) {
+  const tiles = new Map();
   const contour = [];
-  for (const { h, p } of col.buildings) {
+  for (const { h, p } of buildings) {
     const m = p.length / 2;
     let cx = 0, cz = 0;
     for (let k = 0; k < p.length; k += 2) { cx += p[k]; cz += p[k + 1]; }
     cx /= m; cz /= m;
+    const key = `${Math.floor(cx / TILE)},${Math.floor(cz / TILE)}`;
+    if (!tiles.has(key)) tiles.set(key, { pos: [], info: [], wall: [], lpos: [], linfo: [], lwall: [] });
+    const { pos, info, wall, lpos, linfo, lwall } = tiles.get(key);
     const seed = Math.abs(Math.sin(cx * 12.9898 + cz * 78.233) * 43758.5453) % 1;
     let area = 0;
     for (let a = 0, b = p.length - 2; a < p.length; b = a, a += 2) area += p[b] * p[a + 1] - p[a] * p[b + 1];
@@ -552,29 +557,39 @@ export function createCityMeshes(col, stage) {
     }
   }
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('aInfo', new THREE.Float32BufferAttribute(info, 3));
-  geo.setAttribute('aWall', new THREE.Float32BufferAttribute(wall, 3));
-  geo.computeBoundingSphere();
+  return [...tiles.values()];
+}
+
+// 輪郭線がどの建物でも消える uReal(シェーダーの localReal と lineKeep から)
+export const LINES_GONE = (0.55 + 0.6) / 1.6;
+
+export function createCityMeshes(col, stage) {
   const buildMat = (fragmentShader, more) => new THREE.ShaderMaterial({
     uniforms, vertexShader: BUILD_VS, fragmentShader, side: THREE.DoubleSide,
     polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, // 輪郭線が面に埋もれないように
     ...more,
   });
+  const depthMat = buildMat('void main() { gl_FragColor = vec4(0.0); }', { colorWrite: false });
+  const meshMat = buildMat(BUILD_FS, { depthWrite: false });
+  const lineMat = new THREE.ShaderMaterial({ uniforms, vertexShader: BUILD_VS, fragmentShader: LINE_FS, defines: { LINES: 1 }, transparent: true });
   // 壁の色は計算が重いので、先に奥行きだけを描き、手前に見える壁だけ色を計算する。
   // 描く順: 建物の奥行き → 敵(0) → 建物の色 → 地面 → 空
-  const depth = new THREE.Mesh(geo, buildMat('void main() { gl_FragColor = vec4(0.0); }', { colorWrite: false }));
-  const mesh = new THREE.Mesh(geo, buildMat(BUILD_FS, { depthWrite: false }));
-  depth.renderOrder = -1; mesh.renderOrder = 1;
-  depth.frustumCulled = mesh.frustumCulled = false; // 起動演出で頂点が動くため
-
-  const lgeo = new THREE.BufferGeometry();
-  lgeo.setAttribute('position', new THREE.Float32BufferAttribute(lpos, 3));
-  lgeo.setAttribute('aInfo', new THREE.Float32BufferAttribute(linfo, 3));
-  lgeo.setAttribute('aWall', new THREE.Float32BufferAttribute(lwall, 3));
-  const lines = new THREE.LineSegments(lgeo, new THREE.ShaderMaterial({ uniforms, vertexShader: BUILD_VS, fragmentShader: LINE_FS, defines: { LINES: 1 }, transparent: true }));
-  lines.frustumCulled = false;
+  // 起動演出の頂点は本来の高さより下にしか動かないので、区画の外接球で画面の外を省いてよい
+  const depth = new THREE.Object3D(), mesh = new THREE.Object3D(), lines = new THREE.Object3D();
+  const geometry = (pos, info, wall) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('aInfo', new THREE.Float32BufferAttribute(info, 3));
+    g.setAttribute('aWall', new THREE.Float32BufferAttribute(wall, 3));
+    return g;
+  };
+  for (const t of cityTiles(col.buildings)) {
+    const geo = geometry(t.pos, t.info, t.wall);
+    const d = new THREE.Mesh(geo, depthMat), m = new THREE.Mesh(geo, meshMat);
+    d.renderOrder = -1; m.renderOrder = 1;
+    depth.add(d); mesh.add(m);
+    lines.add(new THREE.LineSegments(geometry(t.lpos, t.linfo, t.lwall), lineMat));
+  }
 
   const { box } = col;
   uniforms.uArea.value.set(box.minX, box.minZ, box.maxX - box.minX, box.maxZ - box.minZ);

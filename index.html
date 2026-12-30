@@ -20,10 +20,10 @@
   #hpbar i { display: block; height: 100%; width: 100%; background: #ff5a2a; }
   #cross { left: 50%; top: 50%; width: 24px; height: 24px; margin: -12px 0 0 -12px; }
   #hitmark { left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 2px solid #fff; transform: rotate(45deg); opacity: 0; }
-  #dmgdir { left: 50%; top: 50%; width: 220px; height: 220px; margin: -110px 0 0 -110px; opacity: 0; }
+  #dmgdir { left: 50%; top: 50%; width: 220px; height: 220px; margin: -110px 0 0 -110px; opacity: 0; will-change: transform, opacity; }
   #dmgdir i { position: absolute; left: 70px; top: 0; width: 80px; height: 80px; border-radius: 50%;
     border-top: 6px solid #ff3a1a; filter: drop-shadow(0 0 6px #ff3a1a); }
-  #vignette { inset: 0; background: radial-gradient(ellipse at center, transparent 55%, #ff200088 100%); opacity: 0; }
+  #vignette { inset: 0; background: radial-gradient(ellipse at center, transparent 55%, #ff200088 100%); opacity: 0; will-change: opacity; }
   #mini { right: 16px; top: 16px; border: 1px solid #00c8ff88; background: #00080c; box-shadow: 0 0 12px #00c8ff33; }
   #minilabel { right: 20px; top: 240px; font-size: 11px; opacity: .7; }
   #msg { left: 0; right: 0; top: 28%; text-align: center; font-size: 26px; letter-spacing: .3em; color: #fff; opacity: 0; }

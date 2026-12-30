@@ -1,6 +1,6 @@
 // TOKYO SCAN OPS : ゲーム本体
 import * as THREE from 'three';
-import { createCollision, createCityMeshes, uniforms } from './city.js';
+import { createCollision, createCityMeshes, uniforms, LINES_GONE } from './city.js';
 import { createBullets } from './bullets.js';
 import { createQuadtree } from './quadtree.js';
 import { createAlien } from './aliens.js';
@@ -67,7 +67,7 @@ async function fetchCity(i) {
 function buildCity(i) {
   if (i === stageNo) return;
   stageNo = i;
-  for (const o of cityParts ? Object.values(cityParts) : []) { scene.remove(o); o.geometry.dispose(); o.material.dispose(); }
+  for (const o of cityParts ? Object.values(cityParts) : []) { scene.remove(o); o.traverse((m) => { m.geometry?.dispose(); m.material?.dispose(); }); }
   city = createCollision(cityData[i]);
   cityParts = createCityMeshes(city, STAGES[i]);
   scene.add(...Object.values(cityParts));
@@ -1075,6 +1075,7 @@ renderer.setAnimationLoop((now) => {
   if (game.state === 'ride') return; // 街は電車の画面に隠れている
   bullets.draw(renderer.domElement.height);
   uniforms.uReal.value = real;
+  cityParts.lines.visible = real < LINES_GONE;
   renderer.clear();
   renderer.render(scene, camera);
   if (game.state !== 'title') {

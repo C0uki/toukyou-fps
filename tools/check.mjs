@@ -1,7 +1,7 @@
 // 成長と難易度の自己検査: npm test
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { createCollision } from '../src/city.js';
+import { createCollision, cityTiles } from '../src/city.js';
 import { createFlow, steer, takeToken } from '../src/ai.js';
 import { createQuadtree } from '../src/quadtree.js';
 import { STAGES } from '../src/stages.js';
@@ -78,6 +78,14 @@ for (let k = 0; k < 200; k++) {
   const d0 = f.dist(0, 24); for (let i = 0; i < 3; i++) f.step(0, 30, 1e9); assert(f.dist(0, 24) !== d0 && f.dist(0, 30) === 1, '動いたのに道案内が古いまま');
   const slot = createFlow({ minX: -40, minZ: -40, maxX: 40, maxZ: 40 }, (x, z, r) => Math.abs(z) < 9 && Math.abs(x - 0.5) > 1 - r, 0.6, 60);
   for (let i = 0; i < 4; i++) slot.step(0.5, 0.5, 1e9); assert(slot.dist(0, 20) > 0, '細い路地で地図が空になる');
+}
+// 街の区画分け: 建物が1棟も欠けない。1区画だけに偏らない
+for (const { id } of STAGES) {
+  const { buildings } = JSON.parse(readFileSync(new URL(`../public/${id}.json`, import.meta.url)));
+  const tiles = cityTiles(buildings), edges = buildings.reduce((n, b) => n + b.p.length / 2, 0);
+  assert.equal(tiles.reduce((n, t) => n + t.lpos.length / 3, 0), edges * 6, `${id} の輪郭線が欠けている`);
+  assert.equal(new Set(tiles.flatMap((t) => { const o = []; for (let i = 0; i < t.info.length; i += 3) o.push(`${t.info[i]},${t.info[i + 1]}`); return o; })).size, new Set(buildings.map(({ p }) => { let x = 0, z = 0; for (let k = 0; k < p.length; k += 2) { x += p[k]; z += p[k + 1]; } return `${x / (p.length / 2)},${z / (p.length / 2)}`; })).size, `${id} の建物が欠けている`);
+  for (const t of tiles) assert(t.pos.length === t.info.length && t.pos.length === t.wall.length && t.pos.length < edges * 9, `${id} の区画が大きすぎる`);
 }
 // ステアリング: 行きたい向きがふさがれたら、近い別の向きへそれる。行きたくなければ止まる
 {
